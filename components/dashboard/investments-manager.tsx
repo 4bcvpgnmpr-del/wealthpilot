@@ -53,7 +53,7 @@ const CATEGORY_COLORS: Record<string, string> = {
 
 // En pantallas táctiles los botones se ven siempre; en escritorio, con hover o foco
 const ACTION =
-  "h-8 w-8 flex items-center justify-center rounded-md text-mist-400 transition-all hover:bg-mist-100 dark:hover:bg-ink-800 lg:opacity-0 lg:group-hover:opacity-100 focus:opacity-100";
+  "h-8 w-8 flex items-center justify-center rounded-md text-mist-400 transition-all hover:bg-mist-100 dark:hover:bg-ink-800 lg:opacity-60 lg:group-hover:opacity-100 focus:opacity-100";
 
 function normalize(inv: any): Investment {
   return {

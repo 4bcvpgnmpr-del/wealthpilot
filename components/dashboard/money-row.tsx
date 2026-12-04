@@ -24,7 +24,7 @@ export function MoneyRow({
   // En pantallas táctiles (sin hover) los botones se muestran siempre; en escritorio,
   // al pasar el ratón o con el foco del teclado.
   const action =
-    "h-8 w-8 flex items-center justify-center rounded-md transition-all lg:opacity-0 lg:group-hover:opacity-100 focus:opacity-100";
+    "h-8 w-8 flex items-center justify-center rounded-md transition-all lg:opacity-60 lg:group-hover:opacity-100 focus:opacity-100";
 
   return (
     <div
