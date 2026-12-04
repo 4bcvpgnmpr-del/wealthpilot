@@ -7,6 +7,7 @@ import {
   generateMonthlyAvailableAlert,
   generateGoalProgressAlerts,
   generateMissedContributionAlerts,
+  generateInvestmentTrackingAlerts,
   type AlertType,
 } from "@/lib/finance-engine/alerts";
 
@@ -39,10 +40,14 @@ export async function GET(_req: Request, { params }: { params: { id?: string[] }
     return NextResponse.json(alert);
   }
 
-  const [incomes, expenses, goals] = await Promise.all([
+  const [incomes, expenses, goals, investments] = await Promise.all([
     prisma.income.findMany({ where: { userId } }),
     prisma.expense.findMany({ where: { userId } }),
     prisma.goal.findMany({ where: { userId } }),
+    prisma.investment.findMany({
+      where: { portfolio: { userId } },
+      select: { name: true, valuation: true, quoteSymbol: true, priceUpdatedAt: true, priceError: true },
+    }),
   ]);
 
   const candidates: { type: AlertType; message: string }[] = [];
@@ -68,6 +73,7 @@ export async function GET(_req: Request, { params }: { params: { id?: string[] }
 
   candidates.push(...generateGoalProgressAlerts(goalsWithProgress));
   candidates.push(...generateMissedContributionAlerts(goalsWithProgress));
+  candidates.push(...generateInvestmentTrackingAlerts(investments));
 
   // Evitar duplicados: solo crear las que no existan ya (mismo type + mensaje)
   const existing = await prisma.alert.findMany({ where: { userId }, select: { type: true, message: true } });

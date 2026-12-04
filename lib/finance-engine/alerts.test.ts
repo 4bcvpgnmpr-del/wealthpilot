@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  generateInvestmentTrackingAlerts,
   generateMonthlyAvailableAlert,
   generateGoalProgressAlerts,
   generateEmergencyFundAlert,
@@ -72,5 +73,34 @@ describe("generateMissedContributionAlerts", () => {
     ]);
     expect(alerts).toHaveLength(1);
     expect(alerts[0].message).toContain("Coche");
+  });
+});
+
+
+describe("alertas de seguimiento de inversiones", () => {
+  const today = new Date("2026-12-05T12:00:00Z");
+  const base = { quoteSymbol: null, priceError: null };
+
+  it("recuerda actualizar un valor manual de hace más de 35 días", () => {
+    const a = generateInvestmentTrackingAlerts(
+      [{ ...base, name: "PIAS AXA", valuation: "VALUE", priceUpdatedAt: new Date("2026-10-20T00:00:00Z") }],
+      today,
+    );
+    expect(a).toEqual([{ type: "PORTFOLIO_CHANGE", message: 'Actualiza el valor de "PIAS AXA": la última vez fue el 20 de octubre.' }]);
+  });
+
+  it("no avisa si se actualizó hace poco", () => {
+    expect(
+      generateInvestmentTrackingAlerts([{ ...base, name: "PIAS", valuation: "VALUE", priceUpdatedAt: new Date("2026-11-20T00:00:00Z") }], today),
+    ).toEqual([]);
+  });
+
+  it("avisa de errores en el precio automático, no del valor viejo", () => {
+    const a = generateInvestmentTrackingAlerts(
+      [{ name: "S&P 500", valuation: "UNITS", quoteSymbol: "SXR8.XETRA", priceUpdatedAt: new Date("2026-09-01T00:00:00Z"), priceError: "Símbolo no encontrado en el servicio de precios." }],
+      today,
+    );
+    expect(a).toHaveLength(1);
+    expect(a[0].message).toContain("SXR8.XETRA");
   });
 });

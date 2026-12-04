@@ -78,3 +78,47 @@ export function generateMissedContributionAlerts(
       message: `Tu aportación mensual a "${g.name}" es menor de la necesaria para llegar a tiempo.`,
     }));
 }
+
+/** Días sin actualizar a partir de los cuales se recuerda poner al día un valor manual. */
+export const STALE_VALUE_DAYS = 35;
+
+/**
+ * Seguimiento de inversiones:
+ * - valores introducidos a mano (PIAS, seguros, o ETF sin símbolo) que llevan
+ *   más de STALE_VALUE_DAYS sin actualizarse;
+ * - precios automáticos que no se pudieron obtener.
+ * El mensaje incluye la fecha de la última actualización, así que el aviso se
+ * repite (una vez) cada vez que el valor vuelve a quedarse viejo.
+ */
+export function generateInvestmentTrackingAlerts(
+  investments: {
+    name: string;
+    valuation: string;
+    quoteSymbol: string | null;
+    priceUpdatedAt: Date | null;
+    priceError: string | null;
+  }[],
+  today = new Date(),
+): GeneratedAlert[] {
+  const alerts: GeneratedAlert[] = [];
+  const fmt = (d: Date) => new Intl.DateTimeFormat("es-ES", { day: "numeric", month: "long", timeZone: "UTC" }).format(d);
+  for (const inv of investments) {
+    const manual = inv.valuation === "VALUE" || !inv.quoteSymbol;
+    if (manual && inv.priceUpdatedAt) {
+      const days = (today.getTime() - inv.priceUpdatedAt.getTime()) / 86_400_000;
+      if (days > STALE_VALUE_DAYS) {
+        alerts.push({
+          type: "PORTFOLIO_CHANGE",
+          message: `Actualiza el valor de "${inv.name}": la última vez fue el ${fmt(inv.priceUpdatedAt)}.`,
+        });
+      }
+    }
+    if (!manual && inv.priceError) {
+      alerts.push({
+        type: "PORTFOLIO_CHANGE",
+        message: `No se pudo actualizar el precio de "${inv.name}" (${inv.quoteSymbol}): ${inv.priceError}`,
+      });
+    }
+  }
+  return alerts;
+}

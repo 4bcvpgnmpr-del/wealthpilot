@@ -172,6 +172,16 @@ Cubre el motor financiero (`lib/finance-engine/core.test.ts`): flujo mensual, pr
 - El cálculo del patrimonio vive ahora en `lib/finance-engine/wealth.ts` (puro, 9 tests) y lo usan tanto el Dashboard como las fotos
 - Color de la línea (wealth-500) validado para contraste y legibilidad en modo claro y oscuro. Sin endpoints nuevos: siguen siendo 9 funciones
 
+## Mejora — Seguimiento de inversiones: precios automáticos y aportaciones
+
+- **Dos formas de seguir una inversión**: *por participaciones* (ETF, acciones: participaciones × precio) o *por valor total* (PIAS, seguros de ahorro, planes: el valor lo apunta el usuario)
+- **Precio automático** para inversiones por participaciones con símbolo de cotización (p. ej. `SXR8.XETRA`), vía EODHD (plan gratuito, 20 consultas/día). Buscador por nombre, ticker o ISIN en el formulario. Caché por símbolo (`price_quotes`) compartida: como mucho una consulta por símbolo y día
+- **Tarea diaria** (`vercel.json`, 21:00 UTC): actualiza precios, registra las aportaciones periódicas vencidas y guarda la foto de patrimonio de todos los usuarios con datos. Protegida con `CRON_SECRET`. Vive dentro de `app/api/investments/[[...id]]`, así que **siguen siendo 9 funciones**
+- **Aportaciones**: botón *Aportar* en cada inversión con historial (se pueden borrar y se deshacen). En ETF compran participaciones y recalculan el precio medio; en valor total suman al aportado y al valor. **Aportación periódica** opcional (semanal o mensual) que se registra sola, con recuperación de atrasadas (máx. 12) y sin duplicados
+- **Recordatorios** en Alertas: valor manual sin actualizar en más de 35 días, y errores al obtener un precio
+- Motor puro `lib/finance-engine/contributions.ts` (15 tests). La ruta se probó de punta a punta contra Postgres 16 real con el motor de consultas de Prisma (16 pruebas: precio al crear, caché, aportar y deshacer, periódicas atrasadas, recordatorios, aislamiento entre usuarios, cron con secreto)
+- Variables nuevas en Vercel: `EODHD_API_KEY` (opcional: sin ella todo funciona con precios a mano) y `CRON_SECRET`. Migración `0006_investment_tracking` (solo añade columnas y una tabla)
+
 ## Qué falta
 
 Las 10 fases del plan de desarrollo original están completas. Quedan pendientes, para cuando se decida priorizarlas:

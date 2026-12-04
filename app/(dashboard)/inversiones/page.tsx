@@ -3,6 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/db/client";
 import { InvestmentsManager } from "@/components/dashboard/investments-manager";
+import { normalizeInvestment } from "@/lib/investments/client";
+import { hasPriceProvider } from "@/lib/prices/eodhd";
 
 export default async function InversionesPage() {
   const session = await getServerSession(authOptions);
@@ -14,13 +16,7 @@ export default async function InversionesPage() {
     include: { investments: { orderBy: { createdAt: "desc" } } },
   });
 
-  const serializedInvestments = (portfolio?.investments ?? []).map((inv) => ({
-    ...inv,
-    quantity: inv.quantity.toString(),
-    purchasePrice: inv.purchasePrice.toString(),
-    currentPrice: inv.currentPrice.toString(),
-    purchaseDate: inv.purchaseDate.toISOString(),
-  }));
+  const serializedInvestments = (portfolio?.investments ?? []).map(normalizeInvestment);
 
   return (
     <div className="max-w-5xl mx-auto space-y-6">
@@ -28,11 +24,11 @@ export default async function InversionesPage() {
         <p className="eyebrow text-mist-400 mb-2">Cartera</p>
         <h1 className="figure text-3xl font-medium mb-1">Inversiones</h1>
         <p className="text-sm text-ink-600 dark:text-mist-400">
-          Tu cartera: valor actual, rentabilidad y distribución por categoría.
+          Tu cartera: valor actual, lo que has aportado, rentabilidad y distribución. Los ETF con símbolo se actualizan solos cada día.
         </p>
       </header>
 
-      <InvestmentsManager initialInvestments={serializedInvestments} />
+      <InvestmentsManager initialInvestments={serializedInvestments} priceProviderEnabled={hasPriceProvider()} />
     </div>
   );
 }
