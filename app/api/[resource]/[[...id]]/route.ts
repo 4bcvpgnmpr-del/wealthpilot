@@ -3,6 +3,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/db/client";
 import { getSessionUserId } from "@/lib/session";
 import { collidesWithDefault, type CategoryKind } from "@/lib/money/categories";
+import { recordWealthSnapshot } from "@/lib/wealth/snapshot";
 
 // Ruta unificada de Mi Dinero: /api/income, /api/expenses, /api/assets,
 // /api/liabilities y /api/categories — cada uno con colección (GET/POST) e
@@ -83,6 +84,11 @@ const RESOURCES: Record<string, ResourceConfig> = {
   assets: { model: "asset", schema: AssetSchema, notFound: "Activo no encontrado.", categoryField: "type", kind: "ASSET" },
   liabilities: { model: "liability", schema: LiabilitySchema, notFound: "Deuda no encontrada.", categoryField: "type", kind: "LIABILITY" },
 };
+
+// Solo activos y deudas cambian el patrimonio (ingresos y gastos son flujo mensual)
+async function afterWealthChange(cfg: ResourceConfig, userId: string) {
+  if (cfg.model === "asset" || cfg.model === "liability") await recordWealthSnapshot(userId);
+}
 
 const KIND_TO_RESOURCE: Record<CategoryKind, ResourceConfig> = {
   INCOME: RESOURCES.income,
@@ -170,6 +176,7 @@ export async function POST(req: Request, { params }: Params) {
   if (!parsed.success) return validationError(parsed.error);
 
   const created = await delegate(cfg.model).create({ data: { ...parsed.data, userId } });
+  await afterWealthChange(cfg, userId);
   return json(created, { status: 201 });
 }
 
@@ -231,6 +238,7 @@ export async function PATCH(req: Request, { params }: Params) {
     Object.entries(parsed.data as Record<string, unknown>).filter(([, v]) => v !== undefined),
   );
   const updated = await delegate(cfg.model).update({ where: { id }, data });
+  await afterWealthChange(cfg, userId);
   return json(updated);
 }
 
@@ -255,5 +263,6 @@ export async function DELETE(_req: Request, { params }: Params) {
   if (!existing) return err(cfg.notFound, 404);
 
   await delegate(cfg.model).delete({ where: { id } });
+  await afterWealthChange(cfg, userId);
   return json({ deleted: true });
 }

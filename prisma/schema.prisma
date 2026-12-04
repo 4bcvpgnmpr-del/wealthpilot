@@ -37,6 +37,7 @@ model User {
   alerts           Alert[]
   aiConversations  AIConversation[]
   categories       UserCategory[]
+  wealthSnapshots  WealthSnapshot[]
 
   sessions Session[]
   accounts Account[]
@@ -201,6 +202,26 @@ model UserCategory {
   @@unique([userId, kind, name])
   @@index([userId])
   @@map("user_categories")
+}
+
+// Foto diaria del patrimonio, para la gráfica de evolución del Dashboard.
+// Activos, deudas e inversiones guardan solo su valor ACTUAL; sin estas fotos no
+// habría forma honesta de saber cómo era el patrimonio en el pasado. Se guarda
+// (o se actualiza) una por día al abrir el Dashboard y al cambiar activos,
+// deudas o inversiones. La historia empieza el día en que se activó esta función.
+model WealthSnapshot {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  date        DateTime @db.Date // día (UTC), sin hora
+  assets      Decimal  @db.Decimal(14, 2)
+  investments Decimal  @db.Decimal(14, 2)
+  liabilities Decimal  @db.Decimal(14, 2)
+  netWorth    Decimal  @db.Decimal(14, 2)
+  updatedAt   DateTime @updatedAt
+
+  @@unique([userId, date])
+  @@map("wealth_snapshots")
 }
 
 // ────────────────────────────────

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/db/client";
 import { getSessionUserId } from "@/lib/session";
+import { recordWealthSnapshot } from "@/lib/wealth/snapshot";
 
 // Consolidado en un solo archivo (igual que income/expenses/etc.) para no
 // superar el límite de funciones serverless de Vercel Hobby.
@@ -80,6 +81,7 @@ export async function POST(req: Request, { params }: { params: { id?: string[] }
   const investment = await prisma.investment.create({
     data: { ...rest, purchaseDate: new Date(purchaseDate), portfolioId: portfolio.id },
   });
+  await recordWealthSnapshot(userId); // la gráfica de patrimonio refleja el cambio hoy
   return NextResponse.json(investment, { status: 201 });
 }
 
@@ -102,6 +104,7 @@ export async function PATCH(req: Request, { params }: { params: { id?: string[] 
     where: { id },
     data: { ...rest, ...(purchaseDate ? { purchaseDate: new Date(purchaseDate) } : {}) },
   });
+  await recordWealthSnapshot(userId); // la gráfica de patrimonio refleja el cambio hoy
   return NextResponse.json(updated);
 }
 
@@ -117,5 +120,6 @@ export async function DELETE(_req: Request, { params }: { params: { id?: string[
   if (!existing) return NextResponse.json({ error: "Inversión no encontrada." }, { status: 404 });
 
   await prisma.investment.delete({ where: { id } });
+  await recordWealthSnapshot(userId); // la gráfica de patrimonio refleja el cambio hoy
   return NextResponse.json({ deleted: true });
 }

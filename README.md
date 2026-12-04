@@ -164,6 +164,14 @@ Cubre el motor financiero (`lib/finance-engine/core.test.ts`): flujo mensual, pr
 - Borrar pide confirmación y, si falla, el elemento vuelve a la lista; botones visibles en pantallas táctiles; el Dashboard se refresca al guardar
 - Sin endpoints nuevos (las rutas ya tenían PATCH): siguen siendo 9 funciones. Verificado con `tsc --strict` y 5 tests de ejecución de ambas rutas (edición parcial sin perder el icono, aislamiento entre usuarios, categoría fuera del enum rechazada)
 
+## Mejora — Gráfica de evolución del patrimonio
+
+- Nueva gráfica en el Dashboard con la evolución del patrimonio neto, con tooltip que desglosa activos, inversiones y deudas, variación desde el inicio y vista en tabla
+- **Datos reales, nada inventado**: activos, deudas e inversiones solo guardan su valor actual, así que se añade la tabla `wealth_snapshots` (migración `0005_wealth_snapshots`) con una foto por usuario y día. Se guarda al abrir el Dashboard y al crear, editar o borrar activos, deudas o inversiones. La historia empieza el día en que se aplicó la migración; con una sola foto se muestra un estado vacío honesto en vez de una línea
+- Hasta ~3 meses de historia, un punto por día con foto; después, un punto por mes (valor de cierre). Eje X de tiempo real (no rellena ni interpola huecos)
+- El cálculo del patrimonio vive ahora en `lib/finance-engine/wealth.ts` (puro, 9 tests) y lo usan tanto el Dashboard como las fotos
+- Color de la línea (wealth-500) validado para contraste y legibilidad en modo claro y oscuro. Sin endpoints nuevos: siguen siendo 9 funciones
+
 ## Qué falta
 
 Las 10 fases del plan de desarrollo original están completas. Quedan pendientes, para cuando se decida priorizarlas:

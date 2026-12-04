@@ -4,7 +4,10 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/db/client";
 import { calculateMonthlyFlow } from "@/lib/finance-engine/core";
 import { calculateGoalProgress } from "@/lib/finance-engine/core";
+import { buildWealthSeries, calculateWealth } from "@/lib/finance-engine/wealth";
+import { recordWealthSnapshot } from "@/lib/wealth/snapshot";
 import { MetricCard, EmptyState } from "@/components/dashboard/metric-card";
+import { WealthChart } from "@/components/dashboard/wealth-chart";
 
 function formatEUR(n: number) {
   return new Intl.NumberFormat("es-ES", { style: "currency", currency: "EUR", maximumFractionDigits: 0 }).format(n);
@@ -15,13 +18,20 @@ export default async function DashboardPage() {
   if (!session?.user) redirect("/login");
   const userId = (session.user as any).id as string;
 
-  const [incomes, expenses, assets, liabilities, goals, portfolio] = await Promise.all([
+  // Guarda (o actualiza) la foto de hoy antes de leer la historia, para que la
+  // gráfica incluya siempre el valor actual.
+  await recordWealthSnapshot(userId);
+
+  const [incomes, expenses, assets, liabilities, goals, portfolio, snapshots] = await Promise.all([
     prisma.income.findMany({ where: { userId } }),
     prisma.expense.findMany({ where: { userId } }),
     prisma.asset.findMany({ where: { userId } }),
     prisma.liability.findMany({ where: { userId } }),
     prisma.goal.findMany({ where: { userId }, orderBy: { priority: "desc" } }),
     prisma.portfolio.findUnique({ where: { userId }, include: { investments: true } }),
+    // Si la tabla aún no existe (migración 0005 sin aplicar), el Dashboard sigue
+    // funcionando sin gráfica en vez de romperse.
+    prisma.wealthSnapshot.findMany({ where: { userId }, orderBy: { date: "asc" } }).catch(() => []),
   ]);
 
   const hasMoneyData = incomes.length > 0 || expenses.length > 0;
@@ -30,12 +40,25 @@ export default async function DashboardPage() {
   const monthlyExpenseTotal = toMonthly(expenses);
   const flow = hasMoneyData ? calculateMonthlyFlow({ monthlyIncomeTotal, monthlyExpenseTotal }) : null;
 
-  const totalAssets = assets.reduce((sum, a) => sum + Number(a.amount), 0);
-  const totalLiabilities = liabilities.reduce((sum, l) => sum + Number(l.outstanding), 0);
-  const investedValue =
-    portfolio?.investments.reduce((sum, i) => sum + Number(i.quantity) * Number(i.currentPrice), 0) ?? 0;
-  const netWorth = totalAssets + investedValue - totalLiabilities;
+  const { totalAssets, investedValue, totalLiabilities, netWorth } = calculateWealth({
+    assets: assets.map((a) => ({ amount: Number(a.amount) })),
+    liabilities: liabilities.map((l) => ({ outstanding: Number(l.outstanding) })),
+    investments: (portfolio?.investments ?? []).map((i) => ({
+      quantity: Number(i.quantity),
+      currentPrice: Number(i.currentPrice),
+    })),
+  });
   const hasWealthData = assets.length > 0 || totalLiabilities > 0 || investedValue > 0;
+
+  const wealthSeries = buildWealthSeries(
+    snapshots.map((s) => ({
+      date: s.date.toISOString().slice(0, 10),
+      assets: Number(s.assets),
+      investments: Number(s.investments),
+      liabilities: Number(s.liabilities),
+      netWorth: Number(s.netWorth),
+    })),
+  );
 
   return (
     <div className="max-w-5xl mx-auto space-y-10">
@@ -66,6 +89,8 @@ export default async function DashboardPage() {
           <MetricCard label="Patrimonio neto" value={formatEUR(netWorth)} tone="positive" />
         </section>
       )}
+
+      {(hasWealthData || wealthSeries.points.length > 0) && <WealthChart series={wealthSeries} />}
 
       {!hasWealthData && (
         <EmptyState
