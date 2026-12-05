@@ -6,6 +6,7 @@ import { IncomeTab } from "./income-tab";
 import { ExpenseTab } from "./expense-tab";
 import { AssetsTab } from "./assets-tab";
 import { LiabilitiesTab } from "./liabilities-tab";
+import { InstallmentsTab } from "./installments-tab";
 import type { UserCategory } from "./category-picker";
 
 const TABS = [
@@ -13,6 +14,7 @@ const TABS = [
   { key: "gastos", label: "Gastos", icon: "ti-arrow-up-circle" },
   { key: "ahorros", label: "Ahorros", icon: "ti-pig-money" },
   { key: "deudas", label: "Deudas", icon: "ti-credit-card" },
+  { key: "cuotas", label: "Cuotas", icon: "ti-calendar-dollar" },
 ] as const;
 
 type TabKey = (typeof TABS)[number]["key"];
@@ -57,7 +59,7 @@ export function MoneyManager({ initialData }: { initialData: any }) {
         ))}
       </div>
 
-      {/* Las 4 pestañas permanecen montadas (solo se ocultan): antes se desmontaban
+      {/* Las pestañas permanecen montadas (solo se ocultan): antes se desmontaban
           al cambiar, y lo añadido o editado desaparecía hasta recargar la página. */}
       <div hidden={activeTab !== "ingresos"}>
         <IncomeTab initialIncomes={initialData.incomes} {...shared} />
@@ -68,8 +70,12 @@ export function MoneyManager({ initialData }: { initialData: any }) {
       <div hidden={activeTab !== "ahorros"}>
         <AssetsTab initialAssets={initialData.assets} {...shared} />
       </div>
+      {/* Las compras a plazos son deudas, pero tienen su propia pestaña */}
       <div hidden={activeTab !== "deudas"}>
-        <LiabilitiesTab initialLiabilities={initialData.liabilities} {...shared} />
+        <LiabilitiesTab initialLiabilities={initialData.liabilities.filter((l: any) => !l.installmentsTotal)} {...shared} />
+      </div>
+      <div hidden={activeTab !== "cuotas"}>
+        <InstallmentsTab initialPlans={initialData.liabilities.filter((l: any) => l.installmentsTotal)} />
       </div>
     </div>
   );

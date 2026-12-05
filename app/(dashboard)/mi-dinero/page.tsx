@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/db/client";
 import { calculateMonthlyFlow } from "@/lib/finance-engine/core";
 import { MoneyManager } from "@/components/dashboard/money-manager";
+import { refreshInstallments } from "@/lib/wealth/snapshot";
 
 function formatEUR(n: number) {
   return new Intl.NumberFormat("es-ES", { style: "currency", currency: "EUR", maximumFractionDigits: 0 }).format(n);
@@ -23,6 +24,7 @@ export default async function MiDineroPage() {
   if (!session?.user) redirect("/login");
   const userId = (session.user as any).id as string;
 
+  await refreshInstallments(userId); // las cuotas que ya han pasado bajan lo pendiente
   const [incomes, expenses, assets, liabilities, categories] = await Promise.all([
     prisma.income.findMany({ where: { userId }, orderBy: { createdAt: "desc" } }),
     prisma.expense.findMany({ where: { userId }, orderBy: { createdAt: "desc" } }),
@@ -46,6 +48,8 @@ export default async function MiDineroPage() {
     interestRate: l.interestRate.toString(),
     monthlyPayment: l.monthlyPayment.toString(),
     endDate: l.endDate?.toISOString() ?? null,
+    installmentAmount: l.installmentAmount?.toString() ?? null,
+    firstInstallmentDate: l.firstInstallmentDate?.toISOString() ?? null,
   }));
 
   const hasData = incomes.length > 0 || expenses.length > 0;

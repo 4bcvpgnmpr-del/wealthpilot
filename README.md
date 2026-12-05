@@ -230,6 +230,14 @@ Cubre el motor financiero (`lib/finance-engine/core.test.ts`): flujo mensual, pr
 - Nueva categoría de ingreso por defecto: «Pensiones y ayudas».
 - Migración `0011_bank_incomes` (aditiva): `incomes.source/merchant/card/pending` y `merchant_rules.kind`, para que las reglas de gastos y de ingresos no se mezclen.
 
+## Mejora — Cuotas (compras a plazos y préstamos)
+
+- Nueva pestaña **Cuotas** en *Mi dinero*. Cada compra a plazos se apunta con qué es, dónde se paga (PayPal, Aplázame, Klarna, WiZink, préstamo u otro), el importe de cada cuota, el número de cuotas, las ya pagadas y la fecha de la próxima.
+- La app calcula por fecha cuántas van pagadas, lo pendiente, la próxima cuota y el mes en que termina (`lib/finance-engine/installments.ts`, con tests). Lo pendiente se actualiza solo al abrir Mi dinero o el Dashboard, y con el cron diario.
+- Lo pendiente cuenta como deuda en el patrimonio. Las compras a plazos no aparecen en la pestaña Deudas, para no salir dos veces.
+- Si llega por el móvil un recibo de ese proveedor con el importe de la cuota, se apunta solo como «Cuota …» en la categoría Préstamos.
+- Migración `0012_installments` (aditiva): `liabilities.provider/installmentAmount/installmentsTotal/firstInstallmentDate`.
+
 ## Qué falta
 
 Las 10 fases del plan de desarrollo original están completas. Quedan pendientes, para cuando se decida priorizarlas:

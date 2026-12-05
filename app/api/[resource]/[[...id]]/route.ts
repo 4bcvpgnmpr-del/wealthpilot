@@ -4,6 +4,7 @@ import { prisma } from "@/lib/db/client";
 import { getSessionUserId } from "@/lib/session";
 import { collidesWithDefault, type CategoryKind } from "@/lib/money/categories";
 import { recordWealthSnapshot } from "@/lib/wealth/snapshot";
+import { installmentStatus } from "@/lib/finance-engine/installments";
 import {
   MAX_TOKENS,
   capturePayment,
@@ -79,6 +80,11 @@ const LiabilitySchema = z.object({
   interestRate: z.number().min(0).max(100, "El interés debe estar entre 0 y 100."),
   monthlyPayment: z.number().nonnegative("La cuota mensual no puede ser negativa."),
   endDate: z.string().datetime().optional().nullable(),
+  // Compra a plazos: con estos datos, pendiente, cuota y fin se calculan en el servidor
+  provider: z.string().trim().max(40, "Nombre demasiado largo.").optional().nullable(),
+  installmentAmount: z.number().positive("La cuota debe ser mayor que 0.").optional().nullable(),
+  installmentsTotal: z.number().int("El número de cuotas debe ser entero.").min(1, "Al menos 1 cuota.").max(600, "Demasiadas cuotas.").optional().nullable(),
+  firstInstallmentDate: z.string().datetime().optional().nullable(),
 });
 
 const CategorySchema = z.object({
@@ -105,6 +111,21 @@ const RESOURCES: Record<string, ResourceConfig> = {
 };
 
 // Solo activos y deudas cambian el patrimonio (ingresos y gastos son flujo mensual)
+/**
+ * Compra a plazos: si vienen cuota, número de cuotas y primera fecha, lo pendiente,
+ * la cuota mensual y la fecha de fin se calculan (lo que mande el cliente se ignora).
+ * Si falta alguno de los tres, es una deuda normal y se guarda tal cual.
+ */
+function withInstallments(d: Record<string, any>): Record<string, any> {
+  const amount = d.installmentAmount == null ? null : Number(d.installmentAmount);
+  const total = d.installmentsTotal == null ? null : Number(d.installmentsTotal);
+  if (!amount || !total || !d.firstInstallmentDate) {
+    return { ...d, installmentAmount: null, installmentsTotal: null, firstInstallmentDate: null };
+  }
+  const s = installmentStatus({ installmentAmount: amount, installmentsTotal: total, firstInstallmentDate: d.firstInstallmentDate });
+  return { ...d, outstanding: s.outstanding, monthlyPayment: s.finished ? 0 : amount, endDate: s.endDate };
+}
+
 async function afterWealthChange(cfg: ResourceConfig, userId: string) {
   if (cfg.model === "asset" || cfg.model === "liability") await recordWealthSnapshot(userId);
 }
@@ -211,7 +232,8 @@ export async function POST(req: Request, { params }: Params) {
   const parsed = cfg.schema.safeParse(await readBody(req));
   if (!parsed.success) return validationError(parsed.error);
 
-  const created = await delegate(cfg.model).create({ data: { ...parsed.data, userId } });
+  const input = cfg.model === "liability" ? withInstallments(parsed.data as Record<string, unknown>) : parsed.data;
+  const created = await delegate(cfg.model).create({ data: { ...input, userId } });
   await afterWealthChange(cfg, userId);
   return json(created, { status: 201 });
 }
@@ -270,9 +292,14 @@ export async function PATCH(req: Request, { params }: Params) {
 
   // Solo se actualizan los campos que vinieron en el body. Un "icon" ausente queda
   // undefined (no se toca); un icon "" o null vuelve al icono de la categoría.
-  const data = Object.fromEntries(
+  let data = Object.fromEntries(
     Object.entries(parsed.data as Record<string, unknown>).filter(([, v]) => v !== undefined),
   );
+  if (cfg.model === "liability") {
+    // Se recalcula con los datos del plan ya guardados más los que cambian
+    const merged = withInstallments({ ...existing, ...data });
+    data = { ...data, outstanding: merged.outstanding, monthlyPayment: merged.monthlyPayment, endDate: merged.endDate };
+  }
   // Elegir la categoría de un movimiento lo da por clasificado
   const captured = cfg.model === "expense" || cfg.model === "income";
   if (captured && data.category !== undefined) data.pending = false;

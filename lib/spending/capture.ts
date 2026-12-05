@@ -11,6 +11,7 @@ import {
   prettyMerchant,
 } from "@/lib/finance-engine/spending";
 import { DEFAULT_CATEGORIES } from "@/lib/money/categories";
+import { installmentStatus, matchesInstallment } from "@/lib/finance-engine/installments";
 
 // Movimientos que llegan desde el móvil (MacroDroid u otra app que lea las
 // notificaciones del banco): pagos y recibos como gastos; transferencias, Bizum
@@ -146,6 +147,19 @@ export async function capturePayment(userId: string, input: CaptureInput): Promi
     return { status: "duplicate", kind, pending: dup.pending, record: dup, message: `${eur(amount)} de ${dup.label} ya estaba apuntado.` };
   }
 
+  // ¿Es la cuota de una compra a plazos? (recibo de PayPal, Aplázame, Klarna… con el mismo importe)
+  const plan = income ? null : await findInstallmentPlan(userId, merchant, amount, when);
+  if (plan) {
+    const record = await table(kind).create({
+      data: {
+        userId, label: `Cuota ${plan.label}`, category: "prestamos", amount, type: "VARIABLE", recurrence: "ONE_TIME",
+        startDate: when, source, merchant, card: cardName(input), pending: false,
+      },
+    });
+    const n = Math.min(plan.status.paid + (plan.status.paid < plan.total ? 1 : 0), plan.total);
+    return { status: "saved", kind, pending: false, record, message: `${eur(amount)} · cuota ${n} de ${plan.total} de ${plan.label} → Préstamos` };
+  }
+
   const rules = await prisma.merchantRule.findMany({ where: { userId, kind }, select: { merchant: true, category: true } });
   const match = income ? categorizeIncome(rules, merchant, input.text ?? label) : categorize(rules, merchant);
 
@@ -172,6 +186,27 @@ export async function capturePayment(userId: string, input: CaptureInput): Promi
       ? `${eur(amount)} en ${label} → ${categoryLabel(kind, match.category)}`
       : `${eur(amount)} en ${label}. Toca para elegir en qué gasto va.`;
   return { status: "saved", kind, pending: !match, record, message };
+}
+
+/** Compra a plazos en curso cuyo proveedor aparece en el comercio del cargo y con la misma cuota. */
+async function findInstallmentPlan(userId: string, merchant: string | null, amount: number, when: Date) {
+  if (!merchant) return null;
+  const key = normalizeMerchant(merchant);
+  const plans = await prisma.liability.findMany({
+    where: { userId, installmentsTotal: { not: null }, provider: { not: null } },
+    select: { label: true, provider: true, installmentAmount: true, installmentsTotal: true, firstInstallmentDate: true },
+  });
+  for (const p of plans) {
+    const provider = normalizeMerchant(p.provider ?? "").split(" ")[0];
+    if (!provider || !key.split(" ").includes(provider)) continue;
+    if (!p.installmentAmount || !p.installmentsTotal || !p.firstInstallmentDate) continue;
+    const plan = { installmentAmount: Number(p.installmentAmount), installmentsTotal: p.installmentsTotal, firstInstallmentDate: p.firstInstallmentDate };
+    if (matchesInstallment(plan, amount, when)) {
+      // El cargo puede llegar el mismo día de la cuota o un poco antes: cuenta la que toca
+      return { label: p.label, total: p.installmentsTotal, status: installmentStatus(plan, new Date(when.getTime() - 86_400_000)) };
+    }
+  }
+  return null;
 }
 
 /**

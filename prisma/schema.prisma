@@ -221,6 +221,12 @@ model Liability {
   interestRate    Decimal  @db.Decimal(6, 3) // %
   monthlyPayment  Decimal  @db.Decimal(14, 2)
   endDate         DateTime?
+  // Compra a plazos (Aplázame, Klarna, PayPal, WiZink aplazado, préstamo…): con
+  // estos tres datos, lo pendiente, la cuota del mes y la fecha de fin se calculan solos.
+  provider             String? // dónde se paga: "PayPal", "Aplázame"…
+  installmentAmount    Decimal? @db.Decimal(14, 2)
+  installmentsTotal    Int?
+  firstInstallmentDate DateTime?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 

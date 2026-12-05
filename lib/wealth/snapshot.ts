@@ -1,5 +1,31 @@
 import { prisma } from "@/lib/db/client";
 import { calculateWealth, dayKey, type WealthResult } from "@/lib/finance-engine/wealth";
+import { installmentStatus } from "@/lib/finance-engine/installments";
+
+/**
+ * Pone al día las compras a plazos: cada mes que pasa, lo pendiente baja una
+ * cuota. Se llama antes de calcular el patrimonio (Dashboard, cron diario,
+ * Mi dinero). Nunca lanza.
+ */
+export async function refreshInstallments(userId: string, today: Date = new Date()) {
+  try {
+    const plans = await prisma.liability.findMany({
+      where: { userId, installmentsTotal: { not: null } },
+      select: { id: true, outstanding: true, monthlyPayment: true, installmentAmount: true, installmentsTotal: true, firstInstallmentDate: true },
+    });
+    for (const p of plans) {
+      if (!p.installmentAmount || !p.installmentsTotal || !p.firstInstallmentDate) continue;
+      const amount = Number(p.installmentAmount);
+      const s = installmentStatus({ installmentAmount: amount, installmentsTotal: p.installmentsTotal, firstInstallmentDate: p.firstInstallmentDate }, today);
+      const monthlyPayment = s.finished ? 0 : amount;
+      if (Number(p.outstanding) !== s.outstanding || Number(p.monthlyPayment) !== monthlyPayment) {
+        await prisma.liability.update({ where: { id: p.id }, data: { outstanding: s.outstanding, monthlyPayment } });
+      }
+    }
+  } catch (e) {
+    console.error("refreshInstallments", e);
+  }
+}
 
 /**
  * Calcula el patrimonio actual del usuario desde la base de datos y guarda (o
@@ -14,6 +40,7 @@ import { calculateWealth, dayKey, type WealthResult } from "@/lib/finance-engine
  */
 export async function recordWealthSnapshot(userId: string): Promise<WealthResult | null> {
   try {
+    await refreshInstallments(userId);
     const [assets, liabilities, portfolio] = await Promise.all([
       prisma.asset.findMany({ where: { userId }, select: { amount: true } }),
       prisma.liability.findMany({ where: { userId }, select: { outstanding: true } }),

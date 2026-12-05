@@ -46,6 +46,7 @@ export const DEFAULT_CATEGORIES: Record<CategoryKind, CategoryOption[]> = {
     { key: "prestamo_personal", label: "Préstamo personal", icon: "🤝" },
     { key: "prestamo_coche", label: "Préstamo coche", icon: "🚗" },
     { key: "tarjeta", label: "Tarjeta de crédito", icon: "💳" },
+    { key: "compra_plazos", label: "Compra a plazos", icon: "🗓️" },
     { key: "otros", label: "Otros", icon: "📄" },
   ],
 };
