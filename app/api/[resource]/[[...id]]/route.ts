@@ -11,6 +11,7 @@ import {
   learnFromClassification,
   newToken,
   readCaptureBody,
+  adjustBalance,
   authenticateCapture,
 } from "@/lib/spending/capture";
 
@@ -70,6 +71,7 @@ const AssetSchema = z.object({
   type: categoryText("Elige un tipo."),
   icon: optionalIcon,
   amount: z.number().nonnegative("El importe no puede ser negativo."),
+  bank: z.string().trim().max(30, "Nombre demasiado largo.").optional().nullable(), // app del banco que la actualiza sola
 });
 
 const LiabilitySchema = z.object({
@@ -232,7 +234,12 @@ export async function POST(req: Request, { params }: Params) {
   const parsed = cfg.schema.safeParse(await readBody(req));
   if (!parsed.success) return validationError(parsed.error);
 
-  const input = cfg.model === "liability" ? withInstallments(parsed.data as Record<string, unknown>) : parsed.data;
+  const input =
+    cfg.model === "liability"
+      ? withInstallments(parsed.data as Record<string, unknown>)
+      : cfg.model === "asset"
+        ? { ...parsed.data, bank: (parsed.data as any).bank || null, balanceDate: new Date() }
+        : parsed.data;
   const created = await delegate(cfg.model).create({ data: { ...input, userId } });
   await afterWealthChange(cfg, userId);
   return json(created, { status: 201 });
@@ -300,6 +307,9 @@ export async function PATCH(req: Request, { params }: Params) {
     const merged = withInstallments({ ...existing, ...data });
     data = { ...data, outstanding: merged.outstanding, monthlyPayment: merged.monthlyPayment, endDate: merged.endDate };
   }
+  // Escribir el saldo a mano lo fija: los avisos del móvil se suman desde ahora
+  if (cfg.model === "asset" && data.amount !== undefined) data.balanceDate = new Date();
+  if (cfg.model === "asset" && data.bank === "") data.bank = null;
   // Elegir la categoría de un movimiento lo da por clasificado
   const captured = cfg.model === "expense" || cfg.model === "income";
   if (captured && data.category !== undefined) data.pending = false;
@@ -340,6 +350,11 @@ export async function DELETE(_req: Request, { params }: Params) {
   if (!existing) return err(cfg.notFound, 404);
 
   await delegate(cfg.model).delete({ where: { id } });
+  // Un movimiento del banco borrado deja de contar en el saldo de la cuenta
+  if ((cfg.model === "expense" || cfg.model === "income") && existing.source !== "MANUAL" && existing.card) {
+    const amount = Number(existing.amount);
+    await adjustBalance(userId, existing.card, cfg.model === "expense" ? amount : -amount, existing.startDate);
+  }
   await afterWealthChange(cfg, userId);
   return json({ deleted: true });
 }

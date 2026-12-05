@@ -68,7 +68,12 @@ export function MoneyManager({ initialData }: { initialData: any }) {
         <ExpenseTab initialExpenses={initialData.expenses} {...shared} />
       </div>
       <div hidden={activeTab !== "ahorros"}>
-        <AssetsTab initialAssets={initialData.assets} {...shared} />
+        {/* La clave cambia cuando cambia un saldo (p. ej. desde «Dinero disponible»), para no mostrar datos viejos */}
+        <AssetsTab
+          key={initialData.assets.map((a: any) => `${a.id}:${a.amount}`).join("|")}
+          initialAssets={initialData.assets}
+          {...shared}
+        />
       </div>
       {/* Las compras a plazos son deudas, pero tienen su propia pestaña */}
       <div hidden={activeTab !== "deudas"}>

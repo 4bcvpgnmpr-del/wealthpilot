@@ -4,6 +4,7 @@ import {
   categorize,
   categorizeIncome,
   findRule,
+  type BalanceFlow,
   type MoneyKind,
   normalizeMerchant,
   parseAmount,
@@ -12,6 +13,7 @@ import {
 } from "@/lib/finance-engine/spending";
 import { DEFAULT_CATEGORIES } from "@/lib/money/categories";
 import { installmentStatus, matchesInstallment } from "@/lib/finance-engine/installments";
+import { recordWealthSnapshot } from "@/lib/wealth/snapshot";
 
 // Movimientos que llegan desde el móvil (MacroDroid u otra app que lea las
 // notificaciones del banco): pagos y recibos como gastos; transferencias, Bizum
@@ -88,9 +90,14 @@ export function readCaptureBody(raw: string, contentType: string | null): Captur
 }
 
 function cardName(input: CaptureInput): string | null {
-  const hint = `${input.card ?? ""} ${input.text ?? ""}`;
-  if (/wizink/i.test(hint)) return "WiZink";
-  if (/bbva/i.test(hint)) return "BBVA";
+  // El nombre de la app va delante del texto: manda el primero que aparezca
+  // (un recibo de WiZink llega por la app de BBVA y menciona las dos)
+  const hint = `${input.card ?? ""} ${input.text ?? ""}`.toLowerCase();
+  const found = [
+    { name: "BBVA", at: hint.indexOf("bbva") },
+    { name: "WiZink", at: hint.indexOf("wizink") },
+  ].filter((x) => x.at >= 0).sort((a, b) => a.at - b.at)[0];
+  if (found) return found.name;
   const c = input.card?.trim();
   return c ? c.slice(0, 30) : null;
 }
@@ -118,7 +125,11 @@ export async function capturePayment(userId: string, input: CaptureInput): Promi
     if (amount == null || amount <= 0) return { status: "ignored", message: "El importe no es válido." };
   } else {
     const parsed = parsePaymentText(input.text ?? "");
-    if (!parsed.ok) return { status: "ignored", message: parsed.reason };
+    if (!parsed.ok) {
+      // No es gasto ni ingreso, pero puede mover el saldo (Bizum enviado, cajero…)
+      const balance = parsed.flow ? await applyFlow(userId, cardName(input), parsed.flow, new Date()) : null;
+      return { status: "ignored", message: parsed.reason + balanceNote(balance) };
+    }
     amount = parsed.amount;
     kind = parsed.kind;
     merchant = merchant ?? parsed.merchant;
@@ -157,7 +168,8 @@ export async function capturePayment(userId: string, input: CaptureInput): Promi
       },
     });
     const n = Math.min(plan.status.paid + (plan.status.paid < plan.total ? 1 : 0), plan.total);
-    return { status: "saved", kind, pending: false, record, message: `${eur(amount)} · cuota ${n} de ${plan.total} de ${plan.label} → Préstamos` };
+    const balance = await adjustBalance(userId, record.card, -amount, when);
+    return { status: "saved", kind, pending: false, record, message: `${eur(amount)} · cuota ${n} de ${plan.total} de ${plan.label} → Préstamos` + balanceNote(balance) };
   }
 
   const rules = await prisma.merchantRule.findMany({ where: { userId, kind }, select: { merchant: true, category: true } });
@@ -185,8 +197,48 @@ export async function capturePayment(userId: string, input: CaptureInput): Promi
     : match
       ? `${eur(amount)} en ${label} → ${categoryLabel(kind, match.category)}`
       : `${eur(amount)} en ${label}. Toca para elegir en qué gasto va.`;
-  return { status: "saved", kind, pending: !match, record, message };
+  const balance = await adjustBalance(userId, record.card, income ? amount : -amount, when);
+  return { status: "saved", kind, pending: !match, record, message: message + balanceNote(balance) };
 }
+
+// ─────────────── saldo de la cuenta que se actualiza sola ───────────────
+
+const sameBank = (a: string | null, b: string | null) => !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/** Cuenta del usuario vinculada a esa app del banco (BBVA…), si la hay. */
+async function linkedAccount(userId: string, bank: string | null) {
+  if (!bank) return null;
+  const accounts = await prisma.asset.findMany({ where: { userId, bank: { not: null } } });
+  return accounts.find((a) => sameBank(a.bank, bank)) ?? null;
+}
+
+/**
+ * Suma (o resta) un movimiento al saldo de la cuenta vinculada. Los movimientos
+ * anteriores a la última vez que escribiste el saldo a mano ya están incluidos
+ * en él, así que no se aplican. Devuelve la cuenta actualizada.
+ */
+export async function adjustBalance(userId: string, bank: string | null, delta: number, when: Date) {
+  const account = await linkedAccount(userId, bank);
+  if (!account || !delta) return null;
+  const since = account.balanceDate ?? account.createdAt;
+  if (when.getTime() < since.getTime()) return null;
+  const updated = await prisma.asset.update({ where: { id: account.id }, data: { amount: { increment: delta } } });
+  await recordWealthSnapshot(userId);
+  return updated;
+}
+
+async function applyFlow(userId: string, bank: string | null, flow: BalanceFlow, when: Date) {
+  if (flow.direction === "in") return adjustBalance(userId, bank, flow.amount, when);
+  const updated = await adjustBalance(userId, bank, -flow.amount, when);
+  if (flow.direction === "withdrawal" && updated) {
+    // Lo que sacas del cajero pasa a tu efectivo
+    const cash = await prisma.asset.findFirst({ where: { userId, type: "CASH" }, orderBy: { createdAt: "asc" } });
+    if (cash) await prisma.asset.update({ where: { id: cash.id }, data: { amount: { increment: flow.amount } } });
+  }
+  return updated;
+}
+
+const balanceNote = (a: { label: string; amount: unknown } | null) => (a ? ` · Saldo ${a.label}: ${eur(Number(a.amount))}` : "");
 
 /** Compra a plazos en curso cuyo proveedor aparece en el comercio del cargo y con la misma cuota. */
 async function findInstallmentPlan(userId: string, merchant: string | null, amount: number, when: Date) {

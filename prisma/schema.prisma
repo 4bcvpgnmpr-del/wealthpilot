@@ -203,6 +203,10 @@ model Asset {
   type      String // CASH, BANK_ACCOUNT, DEPOSIT, EMERGENCY_FUND, OTHER — o una UserCategory propia (antes enum AssetType)
   icon      String? // emoji elegido por el usuario; null = icono por defecto de la categoría
   amount    Decimal   @db.Decimal(14, 2)
+  // Cuenta que se actualiza sola con los avisos del banco que llegan del móvil:
+  // cada pago resta, cada ingreso suma. "BBVA" = la app de la que llegan.
+  bank        String?
+  balanceDate DateTime? // cuándo escribiste el saldo a mano por última vez
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
 

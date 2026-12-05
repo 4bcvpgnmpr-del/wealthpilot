@@ -100,6 +100,27 @@ describe("parsePaymentText: recibos e ingresos (formatos reales de BBVA)", () =>
   });
 });
 
+describe("movimientos que cambian el saldo sin ser gasto ni ingreso", () => {
+  it.each([
+    ["Bizum enviado de 20,00 € a Ana", { direction: "out", amount: 20 }],
+    ["Transferencia enviada de 100,00 € a Ana", { direction: "out", amount: 100 }],
+    ["Recibo cargado Se ha cargado en tu cuenta *1234 un adeudo de WIZINK BANK S.A.U. de 40,00 EUR.", { direction: "out", amount: 40 }],
+    ["Retirada en cajero de 50,00 €", { direction: "withdrawal", amount: 50 }],
+    ["Devolución de 12,50 € en AMAZON", { direction: "in", amount: 12.5 }],
+  ])("%s", (text, flow) => {
+    const r = parsePaymentText(text);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.flow).toEqual(flow);
+  });
+
+  it("los códigos y compras rechazadas no mueven nada", () => {
+    for (const t of ["Tu código para la compra de 12,50 € es 123456", "Compra rechazada de 30,00 € en ZARA"]) {
+      const r = parsePaymentText(t);
+      expect(r.ok === false && r.flow).toBeFalsy();
+    }
+  });
+});
+
 describe("comercios", () => {
   it("normaliza nombre: sin tildes, números ni forma jurídica", () => {
     expect(normalizeMerchant("MERCADONA, S.A. 2034 VALENCIA")).toBe("mercadona valencia");

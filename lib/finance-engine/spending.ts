@@ -16,18 +16,25 @@ export type ParsedPayment =
       merchant: string | null; // comercio o quien te paga
       label: string | null; // nombre a mostrar si no hay comercio ("Pensión", "Transferencia recibida")
     }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; flow?: BalanceFlow };
 
-// Notificaciones que no se apuntan nunca.
-const IGNORE: [RegExp, string][] = [
-  [/c[oó]digo|\bclave\b|\botp\b|verifica|contrase/i, "Es un código de verificación, no un movimiento."],
-  [/rechazad|denegad|no se ha podido|no autorizad|cancelad|anulad/i, "La operación no se completó."],
-  [/cajero|retirada|reintegro/i, "Es una retirada de efectivo."],
-  [/redondeo/i, "Es el redondeo a tu hucha: no es un gasto."],
-  [/devoluci|reembols/i, "Es una devolución de una compra: no la cuento como ingreso."],
+/**
+ * Movimiento que no es gasto ni ingreso pero sí cambia el saldo de la cuenta:
+ * "out" (sale dinero: transferencia, Bizum enviado, recibo de la tarjeta de
+ * crédito), "in" (entra: devolución) o "withdrawal" (pasa del banco al efectivo).
+ */
+export type BalanceFlow = { direction: "out" | "in" | "withdrawal"; amount: number };
+
+// Notificaciones que no se apuntan como gasto ni ingreso (algunas sí mueven el saldo)
+const IGNORE: [RegExp, string, BalanceFlow["direction"] | null][] = [
+  [/c[oó]digo|\bclave\b|\botp\b|verifica|contrase/i, "Es un código de verificación, no un movimiento.", null],
+  [/rechazad|denegad|no se ha podido|no autorizad|cancelad|anulad/i, "La operación no se completó.", null],
+  [/cajero|retirada|reintegro/i, "Es una retirada de efectivo.", "withdrawal"],
+  [/redondeo/i, "Es el redondeo a tu hucha: no es un gasto.", "out"],
+  [/devoluci|reembols/i, "Es una devolución de una compra: no la cuento como ingreso.", "in"],
   // El recibo de la tarjeta de crédito: sus compras ya se apuntaron una a una
   [/(recibo|adeudo|cargo).{0,80}(wizink|tarjeta de cr[eé]dito)|(wizink|tarjeta de cr[eé]dito).{0,80}(recibo|adeudo)/i,
-    "Es el recibo de tu tarjeta de crédito: sus compras ya están apuntadas una a una."],
+    "Es el recibo de tu tarjeta de crédito: sus compras ya están apuntadas una a una.", "out"],
 ];
 
 // Dinero que entra
@@ -66,15 +73,18 @@ const MERCHANT_END = /\s+(?:con\s+(?:tu|la|su)|por\s+(?:un\s+)?(?:importe|valor)
 export function parsePaymentText(text: string): ParsedPayment {
   const t = text.replace(/\s+/g, " ").trim();
   if (!t) return { ok: false, reason: "La notificación llegó vacía." };
-  for (const [re, reason] of IGNORE) if (re.test(t)) return { ok: false, reason };
+  const m = t.match(AMOUNT_AFTER) ?? t.match(AMOUNT_BEFORE);
+  const amount = m ? parseAmount(m[1]) : null;
+  const withFlow = (reason: string, direction: BalanceFlow["direction"] | null): ParsedPayment =>
+    direction && amount != null ? { ok: false, reason, flow: { direction, amount } } : { ok: false, reason };
+
+  for (const [re, reason, direction] of IGNORE) if (re.test(t)) return withFlow(reason, direction);
 
   const income = INCOME.test(t);
   if (!income && OUTGOING_TRANSFER.test(t)) {
-    return { ok: false, reason: "Es una transferencia o Bizum enviado: no lo apunto como gasto." };
+    return withFlow("Es una transferencia o Bizum enviado: no lo apunto como gasto.", "out");
   }
 
-  const m = t.match(AMOUNT_AFTER) ?? t.match(AMOUNT_BEFORE);
-  const amount = m ? parseAmount(m[1]) : null;
   if (amount == null) return { ok: false, reason: "No encuentro el importe en la notificación." };
 
   if (income) {

@@ -5,6 +5,7 @@ import { prisma } from "@/lib/db/client";
 import { calculateMonthlyFlow } from "@/lib/finance-engine/core";
 import { MoneyManager } from "@/components/dashboard/money-manager";
 import { refreshInstallments } from "@/lib/wealth/snapshot";
+import { AvailableMoney } from "@/components/dashboard/available-money";
 
 function formatEUR(n: number) {
   return new Intl.NumberFormat("es-ES", { style: "currency", currency: "EUR", maximumFractionDigits: 0 }).format(n);
@@ -41,7 +42,7 @@ export default async function MiDineroPage() {
   // tal cual al pasarlos de un server component a un client component)
   const serializedIncomes = incomes.map((i) => ({ ...i, amount: i.amount.toString(), startDate: i.startDate.toISOString() }));
   const serializedExpenses = expenses.map((e) => ({ ...e, amount: e.amount.toString(), startDate: e.startDate.toISOString() }));
-  const serializedAssets = assets.map((a) => ({ ...a, amount: a.amount.toString() }));
+  const serializedAssets = assets.map((a) => ({ ...a, amount: a.amount.toString(), balanceDate: a.balanceDate?.toISOString() ?? null }));
   const serializedLiabilities = liabilities.map((l) => ({
     ...l,
     outstanding: l.outstanding.toString(),
@@ -69,6 +70,8 @@ export default async function MiDineroPage() {
           Introduce tus ingresos, gastos, ahorros y deudas. Pulsa el lápiz de cualquier movimiento para editarlo. El resto de la app se calcula a partir de estos datos.
         </p>
       </header>
+
+      <AvailableMoney assets={serializedAssets} />
 
       {flow && (
         <section className="grid grid-cols-2 lg:grid-cols-3 gap-3">

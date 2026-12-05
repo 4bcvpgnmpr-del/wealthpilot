@@ -238,6 +238,17 @@ Cubre el motor financiero (`lib/finance-engine/core.test.ts`): flujo mensual, pr
 - Si llega por el móvil un recibo de ese proveedor con el importe de la cuota, se apunta solo como «Cuota …» en la categoría Préstamos.
 - Migración `0012_installments` (aditiva): `liabilities.provider/installmentAmount/installmentsTotal/firstInstallmentDate`.
 
+## Mejora — Dinero disponible ahora (banco + efectivo)
+
+- Arriba de *Mi dinero*, **«Dinero disponible ahora»** suma las cuentas bancarias y el efectivo, sin inversiones. Los depósitos y otros ahorros se muestran aparte. Cada saldo se actualiza de un toque, y acepta coma decimal y punto de miles.
+- Una cuenta vinculada a una app del banco (`assets.bank`, por ejemplo «BBVA») **se actualiza sola** con los avisos del móvil:
+  - los pagos y recibos restan y los ingresos suman;
+  - Bizum o transferencias enviadas y el recibo de la tarjeta de crédito restan, aunque no cuenten como gasto;
+  - una retirada en cajero pasa del banco al efectivo.
+- La respuesta al móvil termina con el saldo nuevo («· Saldo BBVA: 843,27 €»).
+- Escribir el saldo a mano lo fija (`assets.balanceDate`): los avisos de antes ya no se aplican. Borrar un movimiento capturado lo devuelve al saldo.
+- Migración `0013_live_balance` (aditiva).
+
 ## Qué falta
 
 Las 10 fases del plan de desarrollo original están completas. Quedan pendientes, para cuando se decida priorizarlas:
