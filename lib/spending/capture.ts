@@ -114,6 +114,7 @@ const table = (kind: MoneyKind): any => (kind === "INCOME" ? prisma.income : pri
 
 /** Registra un movimiento del banco como gasto o ingreso real del día. */
 export async function capturePayment(userId: string, input: CaptureInput): Promise<CaptureResult> {
+  const bank = await bankOf(userId, input);
   let amount: number | null = null;
   let merchant: string | null = input.merchant?.trim() || null;
   let kind: MoneyKind = input.kind ?? "EXPENSE";
@@ -127,7 +128,7 @@ export async function capturePayment(userId: string, input: CaptureInput): Promi
     const parsed = parsePaymentText(input.text ?? "");
     if (!parsed.ok) {
       // No es gasto ni ingreso, pero puede mover el saldo (Bizum enviado, cajero…)
-      const balance = parsed.flow ? await applyFlow(userId, cardName(input), parsed.flow, new Date()) : null;
+      const balance = parsed.flow ? await applyFlow(userId, bank, parsed.flow, new Date()) : null;
       return { status: "ignored", message: parsed.reason + balanceNote(balance) };
     }
     amount = parsed.amount;
@@ -164,7 +165,7 @@ export async function capturePayment(userId: string, input: CaptureInput): Promi
     const record = await table(kind).create({
       data: {
         userId, label: `Cuota ${plan.label}`, category: "prestamos", amount, type: "VARIABLE", recurrence: "ONE_TIME",
-        startDate: when, source, merchant, card: cardName(input), pending: false,
+        startDate: when, source, merchant, card: bank, pending: false,
       },
     });
     const n = Math.min(plan.status.paid + (plan.status.paid < plan.total ? 1 : 0), plan.total);
@@ -184,7 +185,7 @@ export async function capturePayment(userId: string, input: CaptureInput): Promi
     startDate: when,
     source,
     merchant,
-    card: cardName(input),
+    card: bank,
     pending: !match,
   };
   if (!income) data.type = "VARIABLE";
@@ -202,6 +203,18 @@ export async function capturePayment(userId: string, input: CaptureInput): Promi
 }
 
 // ─────────────── saldo de la cuenta que se actualiza sola ───────────────
+
+/**
+ * App del banco de la que viene el aviso. Si el texto no lo dice (MacroDroid no
+ * envió el nombre de la app) y solo tienes una cuenta vinculada, se entiende que
+ * es esa: los avisos de WiZink siempre mencionan "WiZink", así que no se confunden.
+ */
+async function bankOf(userId: string, input: CaptureInput): Promise<string | null> {
+  const named = cardName(input);
+  if (named) return named;
+  const linked = await prisma.asset.findMany({ where: { userId, bank: { not: null } }, select: { bank: true } });
+  return linked.length === 1 ? linked[0].bank : null;
+}
 
 const sameBank = (a: string | null, b: string | null) => !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
 
