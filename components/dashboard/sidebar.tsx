@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import { clsx } from "clsx";
 
@@ -53,29 +54,64 @@ export function Sidebar() {
   );
 }
 
-/** Navegación inferior para móvil — solo las secciones más usadas */
+/**
+ * Navegación inferior para móvil: las 4 secciones más usadas y un botón «Más»
+ * que abre el resto (antes las demás no se podían abrir desde el móvil).
+ */
 export function MobileNav() {
   const pathname = usePathname();
-  const items = NAV_ITEMS.slice(0, 5);
+  const [open, setOpen] = useState(false);
+  const main = NAV_ITEMS.slice(0, 4);
+  const more = NAV_ITEMS.slice(4).filter((i) => i.href !== "/configuracion"); // aún sin página
+  const moreActive = more.some((i) => pathname?.startsWith(i.href));
+
+  useEffect(() => setOpen(false), [pathname]); // al navegar, se cierra
+
+  const tab = (active: boolean) =>
+    clsx("flex flex-col items-center gap-1 px-2 py-1 text-[11px]", active ? "text-wealth-500" : "text-ink-600 dark:text-mist-300");
 
   return (
-    <nav className="lg:hidden fixed bottom-0 inset-x-0 bg-white dark:bg-ink-900 border-t border-mist-200 dark:border-ink-700 flex justify-around py-2 z-20">
-      {items.map((item) => {
-        const active = pathname?.startsWith(item.href);
-        return (
-          <Link
-            key={item.href}
-            href={item.href}
-            className={clsx(
-              "flex flex-col items-center gap-1 px-2 py-1 text-[11px]",
-              active ? "text-wealth-500" : "text-ink-600 dark:text-mist-300"
-            )}
+    <>
+      {open && (
+        <div className="lg:hidden fixed inset-0 z-30 bg-ink-950/40" onClick={() => setOpen(false)}>
+          <div
+            className="absolute bottom-0 inset-x-0 rounded-t-2xl bg-white dark:bg-ink-900 p-4 pb-20 shadow-card-hover"
+            onClick={(e) => e.stopPropagation()}
           >
+            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-mist-200 dark:bg-ink-700" aria-hidden="true" />
+            <nav className="grid grid-cols-3 gap-2">
+              {more.map((item) => {
+                const active = pathname?.startsWith(item.href);
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    className={clsx(
+                      "flex flex-col items-center gap-1.5 rounded-xl px-2 py-3 text-center text-xs",
+                      active ? "bg-wealth-100 dark:bg-wealth-500/15 text-wealth-500" : "bg-mist-100 dark:bg-ink-800 text-ink-900 dark:text-mist-100",
+                    )}
+                  >
+                    <i className={`ti ${item.icon} text-xl`} aria-hidden="true" />
+                    {item.label}
+                  </Link>
+                );
+              })}
+            </nav>
+          </div>
+        </div>
+      )}
+      <nav className="lg:hidden fixed bottom-0 inset-x-0 bg-white dark:bg-ink-900 border-t border-mist-200 dark:border-ink-700 flex justify-around py-2 z-40">
+        {main.map((item) => (
+          <Link key={item.href} href={item.href} className={tab(Boolean(pathname?.startsWith(item.href)))}>
             <i className={`ti ${item.icon} text-lg`} aria-hidden="true" />
             {item.label}
           </Link>
-        );
-      })}
-    </nav>
+        ))}
+        <button onClick={() => setOpen(!open)} aria-expanded={open} className={tab(open || moreActive)}>
+          <i className={`ti ${open ? "ti-x" : "ti-dots"} text-lg`} aria-hidden="true" />
+          Más
+        </button>
+      </nav>
+    </>
   );
 }
