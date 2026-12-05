@@ -46,7 +46,7 @@ export async function GET(_req: Request, { params }: { params: { id?: string[] }
     prisma.goal.findMany({ where: { userId } }),
     prisma.investment.findMany({
       where: { portfolio: { userId } },
-      select: { name: true, valuation: true, quoteSymbol: true, priceUpdatedAt: true, priceError: true },
+      select: { name: true, valuation: true, quoteSymbol: true, priceUpdatedAt: true, priceError: true, rateSetAt: true },
     }),
   ]);
 

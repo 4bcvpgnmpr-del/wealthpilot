@@ -7,12 +7,15 @@ import { hasPriceProvider, isValidSymbol, PriceProviderError, searchSymbols } fr
 import {
   addBasketContributions,
   getQuote,
+  interestFlows,
+  recomputeInterest,
   recomputeBasket,
   refreshUserInvestments,
   runDailyTracking,
 } from "@/lib/prices/tracking";
 import { applyBreakdown, basketValue, type Breakdown } from "@/lib/finance-engine/basket";
 import { planImport } from "@/lib/finance-engine/import";
+import { changeRate } from "@/lib/finance-engine/interest";
 import {
   applyContribution,
   resolveContribution,
@@ -68,7 +71,11 @@ const BaseSchema = z.object({
   ticker: z.string().optional().nullable(),
   isin: z.string().optional().nullable(),
   category: z.enum(["ETF", "STOCK", "FUND", "BOND", "DEPOSIT", "CRYPTO", "OTHER"]),
-  valuation: z.enum(["UNITS", "VALUE", "BASKET"]).default("UNITS"),
+  valuation: z.enum(["UNITS", "VALUE", "BASKET", "INTEREST"]).default("UNITS"),
+  // Interés garantizado
+  interestRate: z.number().min(-5, "Tipo de interés no válido.").max(25, "Tipo de interés no válido.").nullable().optional(),
+  anchorValue: z.number().nonnegative("El saldo no puede ser negativo.").nullable().optional(),
+  anchorDate: z.string().datetime().nullable().optional(),
   quoteSymbol: optionalSymbol,
   quantity: z.number().positive("La cantidad debe ser mayor que 0."),
   purchasePrice: z.number().nonnegative("El precio de compra no puede ser negativo."),
@@ -109,6 +116,7 @@ const ImportSchema = z.object({
 });
 
 const ContributionSchema = z.object({
+  kind: z.enum(["CONTRIBUTION", "WITHDRAWAL"]).default("CONTRIBUTION"), // WITHDRAWAL = rescate
   amount: z.number().positive("El importe debe ser mayor que 0."),
   units: z.number().positive("Las participaciones deben ser mayores que 0.").nullable().optional(),
   price: z.number().positive("El precio debe ser mayor que 0.").nullable().optional(),
@@ -126,15 +134,19 @@ function checkConsistency(d: Partial<InvestmentData>): string | null {
   if ((hasAmount || hasFreq || hasDate) && !(hasAmount && hasFreq && hasDate)) {
     return "Para la aportación periódica indica importe, frecuencia y próxima fecha (o deja los tres vacíos).";
   }
+  if (d.valuation === "INTEREST" && (d.interestRate == null || d.anchorValue == null || !d.anchorDate)) {
+    return "Indica el saldo actual, su fecha y el tipo de interés anual.";
+  }
   return null;
 }
 
 /** Convierte el body validado en datos para Prisma. */
 function toDb(d: Partial<InvestmentData>) {
-  const { purchaseDate, recurringNextDate, ...rest } = d;
+  const { purchaseDate, recurringNextDate, anchorDate, ...rest } = d;
   return {
     ...rest,
-    ...(d.valuation === "VALUE" || d.valuation === "BASKET" ? { quantity: 1, quoteSymbol: null } : {}),
+    ...(d.valuation === "VALUE" || d.valuation === "BASKET" || d.valuation === "INTEREST" ? { quantity: 1, quoteSymbol: null } : {}),
+    ...(anchorDate !== undefined ? { anchorDate: anchorDate ? new Date(anchorDate) : null } : {}),
     ...(purchaseDate !== undefined ? { purchaseDate: new Date(purchaseDate) } : {}),
     ...(recurringNextDate !== undefined
       ? { recurringNextDate: recurringNextDate ? new Date(recurringNextDate) : null }
@@ -182,7 +194,7 @@ async function syncPriceNow(investmentId: string, symbol: string | null | undefi
 }
 
 const holdingOf = (inv: { valuation: string; quantity: unknown; purchasePrice: unknown; currentPrice: unknown }): Holding => ({
-  valuation: inv.valuation === "VALUE" ? "VALUE" : "UNITS",
+  valuation: inv.valuation === "VALUE" || inv.valuation === "INTEREST" ? "VALUE" : "UNITS",
   quantity: Number(inv.quantity),
   purchasePrice: Number(inv.purchasePrice),
   currentPrice: Number(inv.currentPrice),
@@ -221,7 +233,7 @@ export async function GET(req: Request, { params }: Params) {
     if (!inv) return err("Inversión no encontrada.", 404);
     if (sub === "contributions") {
       const list = await prisma.transaction.findMany({
-        where: { investmentId: inv.id, type: { in: ["BUY", "CONTRIBUTION"] } },
+        where: { investmentId: inv.id, type: { in: ["BUY", "CONTRIBUTION", "SELL"] } },
         orderBy: { date: "desc" },
       });
       return json(list);
@@ -259,6 +271,53 @@ export async function POST(req: Request, { params }: Params) {
     if (!inv) return err("Inversión no encontrada.", 404);
     const parsed = ContributionSchema.safeParse(await readBody(req));
     if (!parsed.success) return err(parsed.error.flatten(), 400);
+    const withdrawal = parsed.data.kind === "WITHDRAWAL";
+    const txDate = parsed.data.date ? new Date(parsed.data.date) : new Date();
+
+    if (withdrawal && inv.valuation !== "VALUE" && inv.valuation !== "INTEREST") {
+      return err("Los rescates solo están disponibles en inversiones por valor total o de interés garantizado.", 400);
+    }
+
+    // Interés garantizado: aportación o rescate y se recalcula el valor con los intereses
+    if (inv.valuation === "INTEREST") {
+      const amount = parsed.data.amount;
+      if (withdrawal) {
+        const now = await recomputeInterest(inv.id);
+        if (now != null && amount > now + 0.005) return err("No puedes rescatar más de lo que vale ahora.", 400);
+      }
+      const [created] = await prisma.$transaction([
+        prisma.transaction.create({
+          data: { investmentId: inv.id, type: withdrawal ? "SELL" : "CONTRIBUTION", amount, date: txDate },
+        }),
+        prisma.investment.update({
+          where: { id: inv.id },
+          data: {
+            purchasePrice: Math.max(Math.round((Number(inv.purchasePrice) + (withdrawal ? -amount : amount)) * 100) / 100, 0),
+          },
+        }),
+      ]);
+      await recomputeInterest(inv.id);
+      await recordWealthSnapshot(userId);
+      return json({ contribution: created, investment: await full(inv.id) }, { status: 201 });
+    }
+
+    // Valor total: un rescate resta del valor y del aportado
+    if (withdrawal) {
+      const amount = parsed.data.amount;
+      if (amount > Number(inv.currentPrice) + 0.005) return err("No puedes rescatar más de lo que vale ahora.", 400);
+      const [created] = await prisma.$transaction([
+        prisma.transaction.create({ data: { investmentId: inv.id, type: "SELL", amount, date: txDate } }),
+        prisma.investment.update({
+          where: { id: inv.id },
+          data: {
+            purchasePrice: Math.max(Math.round((Number(inv.purchasePrice) - amount) * 100) / 100, 0),
+            currentPrice: Math.max(Math.round((Number(inv.currentPrice) - amount) * 100) / 100, 0),
+          },
+        }),
+      ]);
+      await recordWealthSnapshot(userId);
+      return json({ contribution: created, investment: await full(inv.id) }, { status: 201 });
+    }
 
     if (inv.valuation === "BASKET") {
       if (inv.components.length === 0) return err("Añade primero los fondos de la cartera.", 400);
@@ -399,6 +458,10 @@ export async function POST(req: Request, { params }: Params) {
     },
   });
   await syncPriceNow(created.id, created.quoteSymbol);
+  if (created.valuation === "INTEREST") {
+    await prisma.investment.update({ where: { id: created.id }, data: { rateSetAt: new Date() } });
+    await recomputeInterest(created.id);
+  }
   await recordWealthSnapshot(userId);
   return json(await full(created.id), { status: 201 });
 }
@@ -447,7 +510,10 @@ export async function PATCH(req: Request, { params }: Params) {
   const body = Object.fromEntries(Object.entries(parsed.data).filter(([, v]) => v !== undefined)) as Partial<InvestmentData>;
 
   const merged: Partial<InvestmentData> = {
-    valuation: existing.valuation as "UNITS" | "VALUE" | "BASKET",
+    valuation: existing.valuation as "UNITS" | "VALUE" | "BASKET" | "INTEREST",
+    interestRate: existing.interestRate != null ? Number(existing.interestRate) : null,
+    anchorValue: existing.anchorValue != null ? Number(existing.anchorValue) : null,
+    anchorDate: existing.anchorDate?.toISOString() ?? null,
     quoteSymbol: existing.quoteSymbol,
     recurringAmount: existing.recurringAmount != null ? Number(existing.recurringAmount) : null,
     recurringFrequency: existing.recurringFrequency as "WEEKLY" | "MONTHLY" | null,
@@ -460,6 +526,27 @@ export async function PATCH(req: Request, { params }: Params) {
   // En una cartera de fondos el valor se calcula con sus fondos: no se escribe a mano
   if (merged.valuation === "BASKET") delete body.currentPrice;
 
+  // Interés garantizado: el valor se calcula. Si cambia el tipo sin un saldo real
+  // nuevo, el pasado no se recalcula: nuevo saldo de referencia = valor de hoy al tipo anterior.
+  let interestExtra: Record<string, unknown> = {};
+  if (merged.valuation === "INTEREST") {
+    delete body.currentPrice;
+    if (body.interestRate !== undefined) interestExtra.rateSetAt = new Date();
+    const rateChanged =
+      body.interestRate != null && existing.interestRate != null && body.interestRate !== Number(existing.interestRate);
+    const newAnchor = body.anchorValue !== undefined || body.anchorDate !== undefined;
+    if (rateChanged && !newAnchor && existing.valuation === "INTEREST" && existing.anchorValue != null && existing.anchorDate) {
+      const now = new Date();
+      const next = changeRate(
+        { anchorValue: Number(existing.anchorValue), anchorDate: existing.anchorDate, ratePct: Number(existing.interestRate) },
+        await interestFlows(existing.id),
+        body.interestRate!,
+        now,
+      );
+      interestExtra = { ...interestExtra, anchorValue: next.anchorValue, anchorDate: now };
+    }
+  }
+
   // Un precio/valor escrito a mano cuenta como actualización de hoy
   const manualPrice = body.currentPrice !== undefined && body.currentPrice !== Number(existing.currentPrice);
   const symbolChanged = body.quoteSymbol !== undefined && body.quoteSymbol !== existing.quoteSymbol;
@@ -470,9 +557,11 @@ export async function PATCH(req: Request, { params }: Params) {
       ...(toDb({ ...body, valuation: merged.valuation }) as any),
       ...(manualPrice ? { priceUpdatedAt: new Date() } : {}),
       ...(symbolChanged ? { priceError: null } : {}),
+      ...interestExtra,
     },
   });
   if (symbolChanged) await syncPriceNow(id, merged.quoteSymbol);
+  if (merged.valuation === "INTEREST") await recomputeInterest(id);
   if (merged.valuation === "BASKET" && existing.components.length > 0) await recomputeBasket(id);
   await recordWealthSnapshot(userId);
   return json(await full(id));
@@ -496,6 +585,38 @@ export async function DELETE(_req: Request, { params }: Params) {
     if (!txId) return err("Falta el id de la aportación.", 400);
     const tx = await prisma.transaction.findFirst({ where: { id: txId, investmentId: inv.id } });
     if (!tx) return err("Aportación no encontrada.", 404);
+    const wasWithdrawal = tx.type === "SELL";
+    const signed = wasWithdrawal ? -Number(tx.amount) : Number(tx.amount);
+
+    // Interés garantizado: se borra el flujo y se recalcula
+    if (inv.valuation === "INTEREST") {
+      await prisma.$transaction([
+        prisma.transaction.delete({ where: { id: tx.id } }),
+        prisma.investment.update({
+          where: { id: inv.id },
+          data: { purchasePrice: Math.max(Math.round((Number(inv.purchasePrice) - signed) * 100) / 100, 0) },
+        }),
+      ]);
+      await recomputeInterest(inv.id);
+      await recordWealthSnapshot(userId);
+      return json({ deleted: true, investment: await full(inv.id) });
+    }
+
+    // Valor total: deshacer un rescate devuelve el importe
+    if (wasWithdrawal) {
+      await prisma.$transaction([
+        prisma.transaction.delete({ where: { id: tx.id } }),
+        prisma.investment.update({
+          where: { id: inv.id },
+          data: {
+            purchasePrice: Math.round((Number(inv.purchasePrice) + Number(tx.amount)) * 100) / 100,
+            currentPrice: Math.round((Number(inv.currentPrice) + Number(tx.amount)) * 100) / 100,
+          },
+        }),
+      ]);
+      await recordWealthSnapshot(userId);
+      return json({ deleted: true, investment: await full(inv.id) });
+    }
 
     if (inv.valuation === "BASKET") {
       const comps = inv.components.map((c) => ({ id: c.id, units: Number(c.units), price: c.price != null ? Number(c.price) : null }));

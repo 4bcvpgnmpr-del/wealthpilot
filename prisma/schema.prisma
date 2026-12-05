@@ -326,6 +326,9 @@ model Investment {
   //  UNITS → participaciones × precio (ETF, acciones). El precio puede venir solo (quoteSymbol).
   //  VALUE → valor total introducido a mano (PIAS, seguros, planes). quantity = 1,
   //          purchasePrice = total aportado y currentPrice = valor actual.
+  //  INTEREST → interés garantizado (seguro de ahorro, depósito). quantity = 1,
+  //          purchasePrice = aportado neto (aportaciones − rescates) y currentPrice =
+  //          valor calculado a diario con anchorValue/anchorDate + flujos + interestRate.
   //  BASKET → cartera de fondos (p. ej. un PIAS unit linked). quantity = 1,
   //          purchasePrice = total aportado y currentPrice = suma de sus fondos
   //          (InvestmentComponent), que se valoran solos cada día.
@@ -333,6 +336,11 @@ model Investment {
   quoteSymbol  String? // símbolo en EODHD, p. ej. "VWCE.XETRA"; null = precio manual
   priceUpdatedAt DateTime? // última actualización del precio/valor (automática o manual)
   priceError   String? // último error al buscar el precio automático
+  // Interés garantizado (solo INTEREST)
+  interestRate Decimal? @db.Decimal(6, 3) // % anual neto vigente
+  rateSetAt    DateTime? // cuándo se fijó/comprobó el tipo (aviso al empezar cada trimestre)
+  anchorValue  Decimal? @db.Decimal(14, 2) // último saldo real conocido…
+  anchorDate   DateTime? // …y su fecha
   // Aportación periódica (opcional): se registra sola en cada fecha
   recurringAmount    Decimal?       @db.Decimal(14, 2)
   recurringFrequency String? // WEEKLY | MONTHLY

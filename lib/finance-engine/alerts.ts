@@ -6,6 +6,8 @@
  * evitando duplicados.
  */
 
+import { quarterOf, rateMayHaveChanged } from "./interest";
+
 export type AlertType =
   | "MONTHLY_AVAILABLE"
   | "GOAL_PROGRESS"
@@ -97,12 +99,24 @@ export function generateInvestmentTrackingAlerts(
     quoteSymbol: string | null;
     priceUpdatedAt: Date | null;
     priceError: string | null;
+    rateSetAt?: Date | null;
   }[],
   today = new Date(),
 ): GeneratedAlert[] {
   const alerts: GeneratedAlert[] = [];
   const fmt = (d: Date) => new Intl.DateTimeFormat("es-ES", { day: "numeric", month: "long", timeZone: "UTC" }).format(d);
   for (const inv of investments) {
+    // Interés garantizado: se calcula solo, pero el tipo puede cambiar cada trimestre
+    if (inv.valuation === "INTEREST") {
+      if (rateMayHaveChanged(inv.rateSetAt ?? null, today)) {
+        const q = `${quarterOf(today)}.º trimestre de ${today.getUTCFullYear()}`;
+        alerts.push({
+          type: "PORTFOLIO_CHANGE",
+          message: `Empieza el ${q}: comprueba si ha cambiado el tipo de interés de "${inv.name}" y actualízalo con el lápiz.`,
+        });
+      }
+      continue;
+    }
     // Cartera de fondos: se valora sola con sus fondos (no es un valor manual)
     const manual = inv.valuation === "VALUE" || (inv.valuation !== "BASKET" && !inv.quoteSymbol);
     if (manual && inv.priceUpdatedAt) {

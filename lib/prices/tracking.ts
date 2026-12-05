@@ -10,6 +10,7 @@ import {
 } from "@/lib/finance-engine/contributions";
 import { recordWealthSnapshot } from "@/lib/wealth/snapshot";
 import { applyBreakdown, basketValue, splitContribution, type BasketComponent, type Breakdown } from "@/lib/finance-engine/basket";
+import { interestValue, type InterestFlow } from "@/lib/finance-engine/interest";
 
 /**
  * Seguimiento de inversiones: precios automáticos y aportaciones periódicas.
@@ -73,7 +74,8 @@ function loadInvestments(where: { portfolio?: { userId: string } }) {
 
 function toHolding(inv: { valuation: string; quantity: unknown; purchasePrice: unknown; currentPrice: unknown }): Holding {
   return {
-    valuation: (inv.valuation === "VALUE" ? "VALUE" : "UNITS") as Valuation,
+    // Interés garantizado se contabiliza como "valor total": aportar suma al aportado
+    valuation: (inv.valuation === "VALUE" || inv.valuation === "INTEREST" ? "VALUE" : "UNITS") as Valuation,
     quantity: Number(inv.quantity),
     purchasePrice: Number(inv.purchasePrice),
     currentPrice: Number(inv.currentPrice),
@@ -224,7 +226,41 @@ async function trackInvestments(investments: InvestmentRow[], maxAgeMs: number, 
     summary.contributionsAdded += created.length;
   }
 
+  // 3) Interés garantizado: el valor crece cada día aunque no haya movimientos
+  for (const inv of investments) {
+    if (inv.valuation === "INTEREST") await recomputeInterest(inv.id, now);
+  }
+
   return summary;
+}
+
+// ────────────────────────────────
+// Interés garantizado
+// ────────────────────────────────
+
+/** Flujos de una inversión: aportaciones (+) y rescates (−). */
+export async function interestFlows(investmentId: string): Promise<InterestFlow[]> {
+  const txs = await prisma.transaction.findMany({
+    where: { investmentId, type: { in: ["CONTRIBUTION", "SELL"] } },
+    select: { type: true, amount: true, date: true },
+  });
+  return txs.map((t) => ({ date: t.date, amount: t.type === "SELL" ? -Number(t.amount) : Number(t.amount) }));
+}
+
+/** Recalcula el valor de hoy de una inversión de interés garantizado. */
+export async function recomputeInterest(investmentId: string, now = new Date()): Promise<number | null> {
+  const inv = await prisma.investment.findUnique({
+    where: { id: investmentId },
+    select: { valuation: true, interestRate: true, anchorValue: true, anchorDate: true },
+  });
+  if (!inv || inv.valuation !== "INTEREST" || inv.anchorValue == null || !inv.anchorDate) return null;
+  const value = interestValue(
+    { anchorValue: Number(inv.anchorValue), anchorDate: inv.anchorDate, ratePct: Number(inv.interestRate ?? 0) },
+    await interestFlows(investmentId),
+    now,
+  );
+  await prisma.investment.update({ where: { id: investmentId }, data: { currentPrice: value, quantity: 1, priceUpdatedAt: now } });
+  return value;
 }
 
 /** Botón "Actualizar precios": solo las inversiones de una persona. */

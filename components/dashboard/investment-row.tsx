@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { clsx } from "clsx";
 import { BasketPanel } from "./basket-panel";
+import { rateMayHaveChanged } from "@/lib/finance-engine/interest";
 import {
   apiError,
   formatEUR,
@@ -20,6 +21,21 @@ const ACTION =
 
 /** Estado del precio/valor: de dónde sale y cuándo se actualizó. */
 function PriceStatus({ inv }: { inv: Investment }) {
+  if (inv.valuation === "INTEREST") {
+    const rate = inv.interestRate != null ? Number(inv.interestRate).toLocaleString("es-ES", { maximumFractionDigits: 3 }) : "—";
+    const check = rateMayHaveChanged(inv.rateSetAt ? new Date(inv.rateSetAt) : null, new Date());
+    return check ? (
+      <span className="inline-flex items-center gap-1 text-signal-amber">
+        <i className="ti ti-calendar-exclamation text-[13px]" aria-hidden="true" />
+        Interés {rate} % · nuevo trimestre: comprueba el tipo
+      </span>
+    ) : (
+      <span className="inline-flex items-center gap-1">
+        <i className="ti ti-percentage text-[13px] text-wealth-500" aria-hidden="true" />
+        Interés {rate} % anual · calculado a diario
+      </span>
+    );
+  }
   if (inv.valuation === "BASKET") {
     const n = inv.components.length;
     if (n === 0) {
@@ -104,7 +120,11 @@ export function InvestmentRow({
   const [error, setError] = useState<string | null>(null);
 
   const isBasket = inv.valuation === "BASKET";
-  const isValue = inv.valuation === "VALUE" || isBasket; // sin participaciones propias
+  const isInterest = inv.valuation === "INTEREST";
+  const isValue = inv.valuation === "VALUE" || isBasket || isInterest; // sin participaciones propias
+  const canWithdraw = inv.valuation === "VALUE" || isInterest;
+  const [kind, setKind] = useState<"CONTRIBUTION" | "WITHDRAWAL">("CONTRIBUTION");
+  const withdrawing = canWithdraw && kind === "WITHDRAWAL";
   const qty = Number(inv.quantity);
 
   async function loadHistory() {
@@ -133,7 +153,7 @@ export function InvestmentRow({
     const res = await fetch(`/api/investments/${inv.id}/contributions`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ amount: a, units: u, date: new Date(`${date}T12:00:00Z`).toISOString() }),
+      body: JSON.stringify({ kind: withdrawing ? "WITHDRAWAL" : "CONTRIBUTION", amount: a, units: withdrawing ? null : u, date: new Date(`${date}T12:00:00Z`).toISOString() }),
     }).catch(() => null);
     const data = await res?.json().catch(() => null);
     setSaving(false);
@@ -146,7 +166,8 @@ export function InvestmentRow({
   }
 
   async function removeContribution(c: Contribution) {
-    if (!window.confirm(`¿Borrar la aportación de ${formatEUR(Number(c.amount))} del ${formatShortDate(c.date)}? Se descontará de la inversión.`)) return;
+    const what = c.type === "SELL" ? "el rescate" : "la aportación";
+    if (!window.confirm(`¿Borrar ${what} de ${formatEUR(Number(c.amount))} del ${formatShortDate(c.date)}? Se deshará su efecto en la inversión.`)) return;
     const res = await fetch(`/api/investments/${inv.id}/contributions/${c.id}`, { method: "DELETE" }).catch(() => null);
     const data = await res?.json().catch(() => null);
     if (!res?.ok) return setError(apiError(data, "No se pudo borrar la aportación."));
@@ -179,7 +200,9 @@ export function InvestmentRow({
     </>
   );
 
-  const totalContributed = (history ?? []).reduce((s, c) => s + Number(c.amount), 0);
+  const totalContributed = (history ?? []).reduce((s, c) => s + (c.type === "SELL" ? -1 : 1) * Number(c.amount), 0);
+  const year = new Date().getUTCFullYear();
+  const withdrawalsThisYear = (history ?? []).filter((c) => c.type === "SELL" && new Date(c.date).getUTCFullYear() === year).length;
 
   return (
     <div className={clsx("transition-colors", isEditing && "bg-wealth-100/70 dark:bg-wealth-500/10")}>
@@ -231,6 +254,31 @@ export function InvestmentRow({
               </div>
             )}
             {isBasket && <p className="text-xs font-medium">Aportaciones</p>}
+            {canWithdraw && (
+              <div role="radiogroup" className="flex gap-1 p-0.5 rounded-md bg-white dark:bg-ink-900 border border-mist-200 dark:border-ink-700 w-fit text-xs">
+                {(
+                  [
+                    ["CONTRIBUTION", "Aportar", "ti-plus"],
+                    ["WITHDRAWAL", "Rescatar", "ti-arrow-back-up"],
+                  ] as const
+                ).map(([k, label, icon]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    role="radio"
+                    aria-checked={kind === k}
+                    onClick={() => setKind(k)}
+                    className={clsx(
+                      "px-2.5 py-1 rounded inline-flex items-center gap-1",
+                      kind === k ? "bg-mist-100 dark:bg-ink-700 font-medium" : "text-ink-600 dark:text-mist-400",
+                    )}
+                  >
+                    <i className={`ti ${icon} text-[13px]`} aria-hidden="true" />
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
             <form onSubmit={addContribution} className="flex flex-wrap items-end gap-2">
               <div className="w-28">
                 <label className="field-label" htmlFor={`c-amount-${inv.id}`}>Importe (€)</label>
@@ -256,11 +304,15 @@ export function InvestmentRow({
                 <input id={`c-date-${inv.id}`} type="date" value={date} onChange={(e) => setDate(e.target.value)} className="field-input" />
               </div>
               <button type="submit" disabled={saving} className="btn-primary !py-2">
-                {saving ? "Guardando…" : "Añadir aportación"}
+                {saving ? "Guardando…" : withdrawing ? "Registrar rescate" : "Añadir aportación"}
               </button>
             </form>
             <p className="text-[11px] text-ink-600 dark:text-mist-400">
-              {isBasket
+              {withdrawing
+                ? `Se resta del saldo (vale ahora ${formatEUR(Number(inv.currentPrice))}).${isInterest ? " Revisa en tu contrato cuántos rescates al año permite." : ""}`
+                : isInterest
+                ? "Se suma al saldo y empieza a generar interés desde su fecha."
+                : isBasket
                 ? "Se reparte entre los fondos según su peso actual y se suma al total aportado."
                 : isValue
                 ? "Se suma al total aportado y al valor actual. Cuando tu entidad te dé el valor real, actualízalo con el lápiz."
@@ -270,10 +322,11 @@ export function InvestmentRow({
 
             <div>
               <div className="flex items-baseline justify-between mb-1.5">
-                <p className="text-xs font-medium">Historial de aportaciones</p>
+                <p className="text-xs font-medium">{canWithdraw ? "Movimientos" : "Historial de aportaciones"}</p>
                 {history && history.length > 0 && (
                   <p className="text-[11px] text-ink-600 dark:text-mist-400">
-                    {history.length} · total <span className="mono-data">{formatEUR(totalContributed)}</span>
+                    {canWithdraw && withdrawalsThisYear > 0 && `${withdrawalsThisYear} ${withdrawalsThisYear === 1 ? "rescate" : "rescates"} en ${year} · `}
+                    {history.length} · neto <span className="mono-data">{formatEUR(totalContributed)}</span>
                   </p>
                 )}
               </div>
@@ -290,7 +343,16 @@ export function InvestmentRow({
                     <li key={c.id} className="flex items-center justify-between gap-3 py-1.5 text-xs">
                       <span className="flex items-center gap-2 min-w-0">
                         <span className="text-ink-600 dark:text-mist-400 w-14 shrink-0">{formatShortDate(c.date)}</span>
-                        <span className="mono-data">{formatEUR(Number(c.amount))}</span>
+                        <span className={clsx("mono-data", c.type === "SELL" && "text-signal-red")}>
+                          {c.type === "SELL" ? "−" : ""}
+                          {formatEUR(Number(c.amount))}
+                        </span>
+                        {c.type === "SELL" && (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-white dark:bg-ink-900 border border-mist-200 dark:border-ink-700 text-[10px] text-ink-600 dark:text-mist-400">
+                            <i className="ti ti-arrow-back-up text-[11px]" aria-hidden="true" />
+                            rescate
+                          </span>
+                        )}
                         {c.quantity && (
                           <span className="text-ink-600 dark:text-mist-400 truncate">
                             {formatUnits(Number(c.quantity))} uds{c.price ? ` a ${formatEUR(Number(c.price))}` : ""}

@@ -1,6 +1,6 @@
 // Tipos y utilidades de cliente para la pantalla de Inversiones.
 
-export type Valuation = "UNITS" | "VALUE" | "BASKET";
+export type Valuation = "UNITS" | "VALUE" | "BASKET" | "INTEREST";
 export type Frequency = "WEEKLY" | "MONTHLY";
 
 /** Fondo de una cartera (inversión BASKET). */
@@ -34,6 +34,10 @@ export type Investment = {
   currentPrice: string;
   purchaseDate: string;
   createdAt: string | null; // alta en la app: las compras anteriores ya están en sus participaciones
+  interestRate: string | null; // % anual neto (INTEREST)
+  rateSetAt: string | null;
+  anchorValue: string | null;
+  anchorDate: string | null;
   components: Component[];
 };
 
@@ -59,7 +63,7 @@ export function normalizeInvestment(inv: any): Investment {
     isin: inv.isin ?? null,
     category: inv.category,
     icon: inv.icon ?? null,
-    valuation: inv.valuation === "VALUE" || inv.valuation === "BASKET" ? inv.valuation : "UNITS",
+    valuation: ["VALUE", "BASKET", "INTEREST"].includes(inv.valuation) ? inv.valuation : "UNITS",
     quoteSymbol: inv.quoteSymbol ?? null,
     priceUpdatedAt: iso(inv.priceUpdatedAt),
     priceError: inv.priceError ?? null,
@@ -71,6 +75,10 @@ export function normalizeInvestment(inv: any): Investment {
     currentPrice: String(inv.currentPrice),
     purchaseDate: iso(inv.purchaseDate)!,
     createdAt: iso(inv.createdAt),
+    interestRate: str(inv.interestRate),
+    rateSetAt: iso(inv.rateSetAt),
+    anchorValue: str(inv.anchorValue),
+    anchorDate: iso(inv.anchorDate),
     components: (inv.components ?? []).map(
       (c: any): Component => ({
         id: c.id,

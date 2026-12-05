@@ -35,6 +35,11 @@ export type FormState = {
   recurringAmount: string;
   recurringFrequency: Frequency;
   recurringNextDate: string;
+  // Interés garantizado
+  interestRate: string;
+  anchorValue: string; // saldo real conocido…
+  anchorDate: string; // …y su fecha
+  anchorTouched: boolean; // al editar, solo se envía si el usuario lo cambia
 };
 
 export const emptyForm = (): FormState => ({
@@ -53,6 +58,10 @@ export const emptyForm = (): FormState => ({
   recurringAmount: "",
   recurringFrequency: "MONTHLY",
   recurringNextDate: today(),
+  interestRate: "",
+  anchorValue: "",
+  anchorDate: today(),
+  anchorTouched: true,
 });
 
 export function formFromInvestment(inv: Investment): FormState {
@@ -72,6 +81,11 @@ export function formFromInvestment(inv: Investment): FormState {
     recurringAmount: inv.recurringAmount != null ? String(Number(inv.recurringAmount)) : "",
     recurringFrequency: inv.recurringFrequency ?? "MONTHLY",
     recurringNextDate: inv.recurringNextDate ? inv.recurringNextDate.slice(0, 10) : today(),
+    interestRate: inv.interestRate != null ? String(Number(inv.interestRate)) : "",
+    // Al editar, el saldo propuesto es el valor calculado de hoy; solo se guarda si lo cambias
+    anchorValue: String(Number(inv.currentPrice)),
+    anchorDate: today(),
+    anchorTouched: inv.valuation !== "INTEREST",
   };
 }
 
@@ -83,7 +97,24 @@ export function formToBody(f: FormState): { error: string } | { body: Record<str
   const num = (s: string) => Number(s.replace(",", "."));
   let quantity: number, purchasePrice: number, currentPrice: number;
 
-  if (f.valuation === "BASKET") {
+  let interest: Record<string, unknown> = {};
+  if (f.valuation === "INTEREST") {
+    const rate = num(f.interestRate);
+    const anchor = num(f.anchorValue);
+    purchasePrice = num(f.purchasePrice || "0");
+    if (f.interestRate === "" || !Number.isFinite(rate) || rate < -5 || rate > 25) return { error: "Introduce el tipo de interés anual (p. ej. 1,3)." };
+    if (f.anchorValue === "" || !(anchor >= 0)) return { error: "Introduce el saldo actual." };
+    if (!f.anchorDate) return { error: "Indica la fecha de ese saldo." };
+    if (!(purchasePrice >= 0)) return { error: "Introduce el total aportado hasta hoy." };
+    quantity = 1;
+    currentPrice = anchor; // lo recalcula el servidor con los intereses
+    interest = {
+      interestRate: rate,
+      ...(f.anchorTouched
+        ? { anchorValue: anchor, anchorDate: new Date(`${f.anchorDate}T00:00:00Z`).toISOString() }
+        : {}),
+    };
+  } else if (f.valuation === "BASKET") {
     purchasePrice = num(f.purchasePrice || "0");
     if (!(purchasePrice >= 0)) return { error: "Introduce el total aportado hasta hoy." };
     quantity = 1;
@@ -129,6 +160,7 @@ export function formToBody(f: FormState): { error: string } | { body: Record<str
       currentPrice,
       purchaseDate: new Date(`${f.purchaseDate}T00:00:00Z`).toISOString(),
       ...recurring,
+      ...interest,
     },
   };
 }
@@ -162,7 +194,8 @@ export function InvestmentForm({
 
   const set = (patch: Partial<FormState>) => setForm({ ...form, ...patch });
   const isBasket = form.valuation === "BASKET";
-  const isValue = form.valuation === "VALUE" || isBasket;
+  const isInterest = form.valuation === "INTEREST";
+  const isValue = form.valuation === "VALUE" || isBasket || isInterest;
   const autoPrice = !isValue && Boolean(form.quoteSymbol) && priceProviderEnabled;
 
   async function search() {
@@ -200,12 +233,13 @@ export function InvestmentForm({
       {/* Tipo de seguimiento */}
       <div>
         <span className={label}>¿Cómo la sigues?</span>
-        <div role="radiogroup" className="grid sm:grid-cols-3 gap-2">
+        <div role="radiogroup" className="grid sm:grid-cols-2 lg:grid-cols-4 gap-2">
           {(
             [
               ["UNITS", "Por participaciones", "ETF, acciones, criptomonedas… Precio automático si eliges su símbolo."],
               ["BASKET", "Cartera de fondos", "PIAS o planes con varios fondos. Se valora sola con el precio de cada fondo."],
-              ["VALUE", "Por valor total", "Seguros de ahorro, depósitos… Su valor lo apuntas tú."],
+              ["INTEREST", "Interés garantizado", "Seguros de ahorro y depósitos con un tipo fijo. Los intereses se calculan solos."],
+              ["VALUE", "Por valor total", "Cualquier otro producto. Su valor lo apuntas tú."],
             ] as const
           ).map(([value, title, hint]) => (
             <button
@@ -213,7 +247,15 @@ export function InvestmentForm({
               type="button"
               role="radio"
               aria-checked={form.valuation === value}
-              onClick={() => set({ valuation: value })}
+              onClick={() =>
+                set({
+                  valuation: value,
+                  // Categoría por defecto según el tipo (solo si no se había cambiado)
+                  ...(["ETF", "FUND", "DEPOSIT"].includes(form.category)
+                    ? { category: value === "INTEREST" ? "DEPOSIT" : value === "BASKET" ? "FUND" : value === "UNITS" ? "ETF" : form.category }
+                    : {}),
+                })
+              }
               className={clsx(
                 "text-left rounded-lg border p-3 transition-colors",
                 form.valuation === value
@@ -250,7 +292,7 @@ export function InvestmentForm({
               id="inv-name"
               value={form.name}
               onChange={(e) => set({ name: e.target.value })}
-              placeholder={isValue ? "PIAS AXA" : "S&P 500"}
+              placeholder={isInterest ? "Avanza Ahorro Flexible" : isBasket ? "PIAS AXA" : isValue ? "Mi seguro" : "S&P 500"}
               className="field-input flex-1"
             />
           </div>
@@ -383,7 +425,40 @@ export function InvestmentForm({
         </div>
       )}
 
-      {isBasket ? (
+      {isInterest ? (
+        <div className="space-y-2">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <Field
+              id="inv-anchor"
+              label={editing ? "Saldo real (€)" : "Saldo actual (€)"}
+              value={form.anchorValue}
+              onChange={(v) => set({ anchorValue: v, anchorTouched: true })}
+              placeholder="300"
+            />
+            <div>
+              <label className={label} htmlFor="inv-anchor-date">A fecha de</label>
+              <input
+                id="inv-anchor-date"
+                type="date"
+                value={form.anchorDate}
+                onChange={(e) => set({ anchorDate: e.target.value, anchorTouched: true })}
+                className="field-input"
+              />
+            </div>
+            <Field id="inv-rate" label="Interés anual neto (%)" value={form.interestRate} onChange={(v) => set({ interestRate: v })} placeholder="1,3" step="0.001" />
+            <Field id="inv-paid" label="Total aportado (€)" value={form.purchasePrice} onChange={(v) => set({ purchasePrice: v })} placeholder="300" />
+          </div>
+          <p className="text-xs text-ink-600 dark:text-mist-400">
+            {editing
+              ? "Si te llega un extracto, escribe aquí su saldo y su fecha y la app se ajusta. Si la entidad cambia el tipo, cámbialo: lo ya generado no se recalcula."
+              : "Lo encontrarás en el área de cliente de la entidad. A partir de aquí, la app suma los intereses cada día, y tus aportaciones y rescates."}
+          </p>
+          <div>
+            <label className={label} htmlFor="inv-date">Fecha de inicio del producto</label>
+            <input id="inv-date" type="date" value={form.purchaseDate} onChange={(e) => set({ purchaseDate: e.target.value })} className="field-input sm:max-w-[220px]" />
+          </div>
+        </div>
+      ) : isBasket ? (
         <div className="space-y-2">
           <div className="grid sm:grid-cols-2 gap-3">
             <Field id="inv-paid" label="Total aportado hasta hoy (€)" value={form.purchasePrice} onChange={(v) => set({ purchasePrice: v })} placeholder="1075" />
@@ -440,6 +515,8 @@ export function InvestmentForm({
               Se registra sola en cada fecha.{" "}
               {isBasket
                 ? "Se reparte entre los fondos según su peso."
+                : isInterest
+                ? "Se suma al saldo y empieza a generar interés."
                 : isValue
                 ? "Se suma al total aportado y al valor."
                 : "Compra participaciones al precio de ese día."}

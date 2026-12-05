@@ -202,6 +202,15 @@ Cubre el motor financiero (`lib/finance-engine/core.test.ts`): flujo mensual, pr
 - Lógica pura en `lib/finance-engine/import.ts` (6 tests) y lector (6 tests, también contra un CSV real); 5 pruebas de punta a punta contra Postgres real. Migración `0008_import_external_ids`. Sin endpoints nuevos: siguen siendo 9 funciones
 - Por qué no una conexión directa: Trade Republic no tiene API pública para la cartera (PSD2 solo cubre la cuenta de efectivo y exige licencia), y las APIs no oficiales obligarían a guardar el PIN del usuario
 
+## Mejora — Interés garantizado (seguros de ahorro y depósitos) y rescates
+
+- Cuarto tipo de inversión, **Interés garantizado** (`valuation = INTEREST`), pensado para seguros de ahorro flexibles con tipo revisable (p. ej. Avanza Previsión) y depósitos
+- Valor calculado cada día sin consultar a nadie: último saldo real conocido (`anchorValue`/`anchorDate`) + aportaciones y rescates posteriores, todo capitalizado al tipo anual neto (`interestRate`) de forma compuesta diaria. Motor puro `lib/finance-engine/interest.ts` (8 tests)
+- Cambiar el tipo **no recalcula el pasado**: se toma como nuevo saldo de referencia el valor de ese día al tipo anterior. Introducir el saldo de un extracto corrige cualquier desviación de céntimos
+- **Rescates** (también en inversiones por valor total): botón Aportar/Rescatar en el panel, nunca más de lo que vale, contador de rescates del año, y se pueden deshacer
+- Aviso en Alertas al empezar cada trimestre para comprobar si la entidad ha cambiado el tipo (`rateSetAt`); se apaga al confirmar el tipo en el formulario
+- La tarea diaria recalcula el valor aunque no haya movimientos. 12 pruebas de punta a punta contra Postgres real. Migración `0009_guaranteed_interest`. Siguen siendo 9 funciones
+
 ## Qué falta
 
 Las 10 fases del plan de desarrollo original están completas. Quedan pendientes, para cuando se decida priorizarlas:
