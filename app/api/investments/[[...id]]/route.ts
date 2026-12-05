@@ -4,7 +4,14 @@ import { prisma } from "@/lib/db/client";
 import { getSessionUserId } from "@/lib/session";
 import { recordWealthSnapshot } from "@/lib/wealth/snapshot";
 import { hasPriceProvider, isValidSymbol, PriceProviderError, searchSymbols } from "@/lib/prices/eodhd";
-import { getQuote, refreshUserInvestments, runDailyTracking } from "@/lib/prices/tracking";
+import {
+  addBasketContributions,
+  getQuote,
+  recomputeBasket,
+  refreshUserInvestments,
+  runDailyTracking,
+} from "@/lib/prices/tracking";
+import { applyBreakdown, basketValue, type Breakdown } from "@/lib/finance-engine/basket";
 import {
   applyContribution,
   resolveContribution,
@@ -22,6 +29,9 @@ import {
 //   GET    /api/investments/{id}/contributions      historial de aportaciones
 //   POST   /api/investments/{id}/contributions      nueva aportación
 //   DELETE /api/investments/{id}/contributions/{t}  borrar una aportación (se deshace)
+//   POST   /api/investments/{id}/components         añadir fondo a una cartera
+//   PATCH  /api/investments/{id}/components/{c}     editar fondo (nombre, símbolo, participaciones)
+//   DELETE /api/investments/{id}/components/{c}     quitar fondo
 //   GET    /api/investments/search?q=…              buscar símbolo (nombre, ticker o ISIN)
 //   POST   /api/investments/refresh                 actualizar precios + aportaciones periódicas
 //   GET    /api/investments/cron                    tarea diaria de Vercel (protegida con CRON_SECRET)
@@ -56,7 +66,7 @@ const BaseSchema = z.object({
   ticker: z.string().optional().nullable(),
   isin: z.string().optional().nullable(),
   category: z.enum(["ETF", "STOCK", "FUND", "BOND", "DEPOSIT", "CRYPTO", "OTHER"]),
-  valuation: z.enum(["UNITS", "VALUE"]).default("UNITS"),
+  valuation: z.enum(["UNITS", "VALUE", "BASKET"]).default("UNITS"),
   quoteSymbol: optionalSymbol,
   quantity: z.number().positive("La cantidad debe ser mayor que 0."),
   purchasePrice: z.number().nonnegative("El precio de compra no puede ser negativo."),
@@ -65,6 +75,14 @@ const BaseSchema = z.object({
   recurringAmount: z.number().positive("La aportación periódica debe ser mayor que 0.").nullable().optional(),
   recurringFrequency: z.enum(["WEEKLY", "MONTHLY"]).nullable().optional(),
   recurringNextDate: z.string().datetime().nullable().optional(),
+});
+
+const ComponentSchema = z.object({
+  name: z.string().trim().min(1, "Ponle nombre al fondo.").max(120),
+  quoteSymbol: optionalSymbol,
+  units: z.number().nonnegative("Las participaciones no pueden ser negativas."),
+  // Precio de partida opcional (p. ej. el valor liquidativo del extracto), por si aún no hay precio automático
+  price: z.number().positive().nullable().optional(),
 });
 
 const ContributionSchema = z.object({
@@ -93,7 +111,7 @@ function toDb(d: Partial<InvestmentData>) {
   const { purchaseDate, recurringNextDate, ...rest } = d;
   return {
     ...rest,
-    ...(d.valuation === "VALUE" ? { quantity: 1, quoteSymbol: null } : {}),
+    ...(d.valuation === "VALUE" || d.valuation === "BASKET" ? { quantity: 1, quoteSymbol: null } : {}),
     ...(purchaseDate !== undefined ? { purchaseDate: new Date(purchaseDate) } : {}),
     ...(recurringNextDate !== undefined
       ? { recurringNextDate: recurringNextDate ? new Date(recurringNextDate) : null }
@@ -109,7 +127,15 @@ async function getOrCreatePortfolio(userId: string) {
 }
 
 async function findOwned(userId: string, id: string) {
-  return prisma.investment.findFirst({ where: { id, portfolio: { userId } } });
+  return prisma.investment.findFirst({
+    where: { id, portfolio: { userId } },
+    include: { components: { orderBy: { createdAt: "asc" } } },
+  });
+}
+
+/** Inversión completa (con sus fondos si es una cartera), tal como la usa la interfaz. */
+function full(id: string) {
+  return prisma.investment.findUnique({ where: { id }, include: { components: { orderBy: { createdAt: "asc" } } } });
 }
 
 async function readBody(req: Request): Promise<unknown> {
@@ -181,7 +207,13 @@ export async function GET(req: Request, { params }: Params) {
   }
 
   const portfolio = await getOrCreatePortfolio(userId);
-  return json(await prisma.investment.findMany({ where: { portfolioId: portfolio.id }, orderBy: { createdAt: "desc" } }));
+  return json(
+    await prisma.investment.findMany({
+      where: { portfolioId: portfolio.id },
+      orderBy: { createdAt: "desc" },
+      include: { components: { orderBy: { createdAt: "asc" } } },
+    }),
+  );
 }
 
 // ────────────────────────────────
@@ -204,6 +236,19 @@ export async function POST(req: Request, { params }: Params) {
     if (!inv) return err("Inversión no encontrada.", 404);
     const parsed = ContributionSchema.safeParse(await readBody(req));
     if (!parsed.success) return err(parsed.error.flatten(), 400);
+
+    if (inv.valuation === "BASKET") {
+      if (inv.components.length === 0) return err("Añade primero los fondos de la cartera.", 400);
+      const date = parsed.data.date ? new Date(parsed.data.date) : new Date();
+      const added = await addBasketContributions(inv, [{ date, amount: parsed.data.amount }], null, false);
+      if (added === null) {
+        const fresh = await full(inv.id);
+        return err(fresh?.priceError ?? "No se pudo registrar la aportación.", 400);
+      }
+      await recordWealthSnapshot(userId);
+      const contribution = await prisma.transaction.findFirst({ where: { investmentId: inv.id }, orderBy: { createdAt: "desc" } });
+      return json({ contribution, investment: await full(inv.id) }, { status: 201 });
+    }
 
     const holding = holdingOf(inv);
     let c, next;
@@ -231,8 +276,23 @@ export async function POST(req: Request, { params }: Params) {
       }),
     ]);
     await recordWealthSnapshot(userId);
-    const investment = await prisma.investment.findUnique({ where: { id: inv.id } });
-    return json({ contribution: created, investment }, { status: 201 });
+    return json({ contribution: created, investment: await full(inv.id) }, { status: 201 });
+  }
+
+  // Añadir un fondo a una cartera
+  if (first && sub === "components") {
+    const inv = await findOwned(userId, first);
+    if (!inv) return err("Inversión no encontrada.", 404);
+    if (inv.valuation !== "BASKET") return err("Solo las carteras de fondos tienen composición.", 400);
+    const parsed = ComponentSchema.safeParse(await readBody(req));
+    if (!parsed.success) return err(parsed.error.flatten(), 400);
+    const { price, ...rest } = parsed.data;
+    await prisma.investmentComponent.create({
+      data: { ...rest, investmentId: inv.id, ...(price ? { price } : {}) },
+    });
+    await recomputeBasket(inv.id);
+    await recordWealthSnapshot(userId);
+    return json(await full(inv.id), { status: 201 });
   }
 
   if (first) return err("Método no permitido en este recurso.", 405);
@@ -253,7 +313,7 @@ export async function POST(req: Request, { params }: Params) {
   });
   await syncPriceNow(created.id, created.quoteSymbol);
   await recordWealthSnapshot(userId);
-  return json(await prisma.investment.findUnique({ where: { id: created.id } }), { status: 201 });
+  return json(await full(created.id), { status: 201 });
 }
 
 // ────────────────────────────────
@@ -263,11 +323,36 @@ export async function POST(req: Request, { params }: Params) {
 export async function PATCH(req: Request, { params }: Params) {
   const userId = await getSessionUserId();
   if (!userId) return err("No autenticado.", 401);
-  const [id, sub] = params.id ?? [];
-  if (!id || sub) return err("Falta el id de la inversión.", 400);
+  const [id, sub, componentId] = params.id ?? [];
+  if (!id) return err("Falta el id de la inversión.", 400);
 
   const existing = await findOwned(userId, id);
   if (!existing) return err("Inversión no encontrada.", 404);
+
+  // Editar un fondo de la cartera (p. ej. ajustar participaciones con el extracto)
+  if (sub === "components") {
+    const comp = existing.components.find((c) => c.id === componentId);
+    if (!comp) return err("Fondo no encontrado.", 404);
+    const parsed = ComponentSchema.partial().safeParse(await readBody(req));
+    if (!parsed.success) return err(parsed.error.flatten(), 400);
+    const { price, quoteSymbol, ...rest } = Object.fromEntries(
+      Object.entries(parsed.data).filter(([, v]) => v !== undefined),
+    ) as z.infer<typeof ComponentSchema>;
+    const symbolChanged = quoteSymbol !== undefined && quoteSymbol !== comp.quoteSymbol;
+    await prisma.investmentComponent.update({
+      where: { id: comp.id },
+      data: {
+        ...rest,
+        ...(quoteSymbol !== undefined ? { quoteSymbol } : {}),
+        // Símbolo nuevo: se olvida el precio anterior para buscar el del nuevo fondo
+        ...(symbolChanged ? { price: price ?? null, priceDate: null, priceError: null } : price ? { price } : {}),
+      },
+    });
+    await recomputeBasket(existing.id);
+    await recordWealthSnapshot(userId);
+    return json(await full(existing.id));
+  }
+  if (sub) return err("Recurso no encontrado.", 404);
 
   const parsed = BaseSchema.partial().safeParse(await readBody(req));
   if (!parsed.success) return err(parsed.error.flatten(), 400);
@@ -275,7 +360,7 @@ export async function PATCH(req: Request, { params }: Params) {
   const body = Object.fromEntries(Object.entries(parsed.data).filter(([, v]) => v !== undefined)) as Partial<InvestmentData>;
 
   const merged: Partial<InvestmentData> = {
-    valuation: existing.valuation as "UNITS" | "VALUE",
+    valuation: existing.valuation as "UNITS" | "VALUE" | "BASKET",
     quoteSymbol: existing.quoteSymbol,
     recurringAmount: existing.recurringAmount != null ? Number(existing.recurringAmount) : null,
     recurringFrequency: existing.recurringFrequency as "WEEKLY" | "MONTHLY" | null,
@@ -284,6 +369,9 @@ export async function PATCH(req: Request, { params }: Params) {
   };
   const problem = checkConsistency(merged);
   if (problem) return err(problem, 400);
+
+  // En una cartera de fondos el valor se calcula con sus fondos: no se escribe a mano
+  if (merged.valuation === "BASKET") delete body.currentPrice;
 
   // Un precio/valor escrito a mano cuenta como actualización de hoy
   const manualPrice = body.currentPrice !== undefined && body.currentPrice !== Number(existing.currentPrice);
@@ -298,8 +386,9 @@ export async function PATCH(req: Request, { params }: Params) {
     },
   });
   if (symbolChanged) await syncPriceNow(id, merged.quoteSymbol);
+  if (merged.valuation === "BASKET" && existing.components.length > 0) await recomputeBasket(id);
   await recordWealthSnapshot(userId);
-  return json(await prisma.investment.findUnique({ where: { id } }));
+  return json(await full(id));
 }
 
 // ────────────────────────────────
@@ -320,6 +409,30 @@ export async function DELETE(_req: Request, { params }: Params) {
     if (!txId) return err("Falta el id de la aportación.", 400);
     const tx = await prisma.transaction.findFirst({ where: { id: txId, investmentId: inv.id } });
     if (!tx) return err("Aportación no encontrada.", 404);
+
+    if (inv.valuation === "BASKET") {
+      const comps = inv.components.map((c) => ({ id: c.id, units: Number(c.units), price: c.price != null ? Number(c.price) : null }));
+      let after;
+      try {
+        after = applyBreakdown(comps, (tx.breakdown as Breakdown | null) ?? [], -1);
+      } catch (e) {
+        return err(e instanceof Error ? e.message : "No se pudo deshacer la aportación.", 400);
+      }
+      await prisma.$transaction([
+        prisma.transaction.delete({ where: { id: tx.id } }),
+        ...after.map((c) => prisma.investmentComponent.update({ where: { id: c.id }, data: { units: c.units } })),
+        prisma.investment.update({
+          where: { id: inv.id },
+          data: {
+            purchasePrice: Math.max(Math.round((Number(inv.purchasePrice) - Number(tx.amount)) * 100) / 100, 0),
+            currentPrice: basketValue(after),
+          },
+        }),
+      ]);
+      await recordWealthSnapshot(userId);
+      return json({ deleted: true, investment: await full(inv.id) });
+    }
+
     let next;
     try {
       next = revertContribution(holdingOf(inv), {
@@ -338,7 +451,17 @@ export async function DELETE(_req: Request, { params }: Params) {
       }),
     ]);
     await recordWealthSnapshot(userId);
-    return json({ deleted: true, investment: await prisma.investment.findUnique({ where: { id: inv.id } }) });
+    return json({ deleted: true, investment: await full(inv.id) });
+  }
+
+  // Quitar un fondo de la cartera
+  if (sub === "components") {
+    const comp = inv.components.find((c) => c.id === txId);
+    if (!comp) return err("Fondo no encontrado.", 404);
+    await prisma.investmentComponent.delete({ where: { id: comp.id } });
+    await recomputeBasket(inv.id);
+    await recordWealthSnapshot(userId);
+    return json({ deleted: true, investment: await full(inv.id) });
   }
 
   if (sub) return err("Recurso no encontrado.", 404);

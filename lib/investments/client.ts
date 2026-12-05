@@ -1,7 +1,18 @@
 // Tipos y utilidades de cliente para la pantalla de Inversiones.
 
-export type Valuation = "UNITS" | "VALUE";
+export type Valuation = "UNITS" | "VALUE" | "BASKET";
 export type Frequency = "WEEKLY" | "MONTHLY";
+
+/** Fondo de una cartera (inversión BASKET). */
+export type Component = {
+  id: string;
+  name: string;
+  quoteSymbol: string | null;
+  units: string;
+  price: string | null;
+  priceDate: string | null;
+  priceError: string | null;
+};
 
 /** Inversión tal como la usa la interfaz (Decimals y fechas como string). */
 export type Investment = {
@@ -22,6 +33,7 @@ export type Investment = {
   purchasePrice: string;
   currentPrice: string;
   purchaseDate: string;
+  components: Component[];
 };
 
 export type Contribution = {
@@ -46,7 +58,7 @@ export function normalizeInvestment(inv: any): Investment {
     isin: inv.isin ?? null,
     category: inv.category,
     icon: inv.icon ?? null,
-    valuation: inv.valuation === "VALUE" ? "VALUE" : "UNITS",
+    valuation: inv.valuation === "VALUE" || inv.valuation === "BASKET" ? inv.valuation : "UNITS",
     quoteSymbol: inv.quoteSymbol ?? null,
     priceUpdatedAt: iso(inv.priceUpdatedAt),
     priceError: inv.priceError ?? null,
@@ -57,6 +69,17 @@ export function normalizeInvestment(inv: any): Investment {
     purchasePrice: String(inv.purchasePrice),
     currentPrice: String(inv.currentPrice),
     purchaseDate: iso(inv.purchaseDate)!,
+    components: (inv.components ?? []).map(
+      (c: any): Component => ({
+        id: c.id,
+        name: c.name,
+        quoteSymbol: c.quoteSymbol ?? null,
+        units: String(c.units),
+        price: str(c.price),
+        priceDate: iso(c.priceDate),
+        priceError: c.priceError ?? null,
+      }),
+    ),
   };
 }
 

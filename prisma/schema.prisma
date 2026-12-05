@@ -326,6 +326,9 @@ model Investment {
   //  UNITS → participaciones × precio (ETF, acciones). El precio puede venir solo (quoteSymbol).
   //  VALUE → valor total introducido a mano (PIAS, seguros, planes). quantity = 1,
   //          purchasePrice = total aportado y currentPrice = valor actual.
+  //  BASKET → cartera de fondos (p. ej. un PIAS unit linked). quantity = 1,
+  //          purchasePrice = total aportado y currentPrice = suma de sus fondos
+  //          (InvestmentComponent), que se valoran solos cada día.
   valuation    String             @default("UNITS")
   quoteSymbol  String? // símbolo en EODHD, p. ej. "VWCE.XETRA"; null = precio manual
   priceUpdatedAt DateTime? // última actualización del precio/valor (automática o manual)
@@ -342,6 +345,7 @@ model Investment {
   updatedAt    DateTime           @updatedAt
 
   transactions Transaction[]
+  components   InvestmentComponent[]
 
   @@index([portfolioId])
   @@map("investments")
@@ -367,10 +371,30 @@ model Transaction {
   price            Decimal?        @db.Decimal(14, 4)
   date             DateTime
   automatic        Boolean         @default(false) // creada por una aportación periódica
+  breakdown        Json? // carteras de fondos: participaciones compradas de cada fondo, para poder deshacerla
   createdAt        DateTime        @default(now())
 
   @@index([investmentId])
   @@map("transactions")
+}
+
+// Fondo dentro de una cartera (Investment con valuation = BASKET).
+// Sus participaciones salen del extracto de la entidad (saldo ÷ valor liquidativo)
+// y su precio se actualiza solo con quoteSymbol (fondos: "ISIN.EUFUND").
+model InvestmentComponent {
+  id           String     @id @default(cuid())
+  investmentId String
+  investment   Investment @relation(fields: [investmentId], references: [id], onDelete: Cascade)
+  name         String
+  quoteSymbol  String?
+  units        Decimal    @db.Decimal(18, 8)
+  price        Decimal?   @db.Decimal(18, 6) // último valor liquidativo conocido
+  priceDate    DateTime?  @db.Date
+  priceError   String?
+  createdAt    DateTime   @default(now())
+
+  @@index([investmentId])
+  @@map("investment_components")
 }
 
 // Último precio de cierre conocido por símbolo. Lo comparten todos los usuarios y

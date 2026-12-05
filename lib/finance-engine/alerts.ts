@@ -103,7 +103,8 @@ export function generateInvestmentTrackingAlerts(
   const alerts: GeneratedAlert[] = [];
   const fmt = (d: Date) => new Intl.DateTimeFormat("es-ES", { day: "numeric", month: "long", timeZone: "UTC" }).format(d);
   for (const inv of investments) {
-    const manual = inv.valuation === "VALUE" || !inv.quoteSymbol;
+    // Cartera de fondos: se valora sola con sus fondos (no es un valor manual)
+    const manual = inv.valuation === "VALUE" || (inv.valuation !== "BASKET" && !inv.quoteSymbol);
     if (manual && inv.priceUpdatedAt) {
       const days = (today.getTime() - inv.priceUpdatedAt.getTime()) / 86_400_000;
       if (days > STALE_VALUE_DAYS) {
@@ -116,7 +117,9 @@ export function generateInvestmentTrackingAlerts(
     if (!manual && inv.priceError) {
       alerts.push({
         type: "PORTFOLIO_CHANGE",
-        message: `No se pudo actualizar el precio de "${inv.name}" (${inv.quoteSymbol}): ${inv.priceError}`,
+        message: inv.quoteSymbol
+          ? `No se pudo actualizar el precio de "${inv.name}" (${inv.quoteSymbol}): ${inv.priceError}`
+          : `No se pudo actualizar "${inv.name}": ${inv.priceError}`,
       });
     }
   }

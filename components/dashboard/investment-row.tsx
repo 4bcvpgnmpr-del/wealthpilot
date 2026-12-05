@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { clsx } from "clsx";
+import { BasketPanel } from "./basket-panel";
 import {
   apiError,
   formatEUR,
@@ -19,6 +20,31 @@ const ACTION =
 
 /** Estado del precio/valor: de dónde sale y cuándo se actualizó. */
 function PriceStatus({ inv }: { inv: Investment }) {
+  if (inv.valuation === "BASKET") {
+    const n = inv.components.length;
+    if (n === 0) {
+      return (
+        <span className="inline-flex items-center gap-1 text-signal-amber">
+          <i className="ti ti-list-details text-[13px]" aria-hidden="true" />
+          Añade sus fondos para que se valore sola
+        </span>
+      );
+    }
+    if (inv.priceError) {
+      return (
+        <span className="inline-flex items-center gap-1 text-signal-amber" title={inv.priceError}>
+          <i className="ti ti-alert-triangle text-[13px]" aria-hidden="true" />
+          {n} fondos · alguno sin precio automático
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1">
+        <i className="ti ti-refresh text-[13px] text-wealth-500" aria-hidden="true" />
+        Valor automático · {n} fondos{inv.priceUpdatedAt ? ` · ${formatShortDate(inv.priceUpdatedAt)}` : ""}
+      </span>
+    );
+  }
   if (inv.valuation !== "VALUE" && inv.quoteSymbol && inv.priceError) {
     return (
       <span className="inline-flex items-center gap-1 text-signal-amber" title={inv.priceError}>
@@ -77,7 +103,8 @@ export function InvestmentRow({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const isValue = inv.valuation === "VALUE";
+  const isBasket = inv.valuation === "BASKET";
+  const isValue = inv.valuation === "VALUE" || isBasket; // sin participaciones propias
   const qty = Number(inv.quantity);
 
   async function loadHistory() {
@@ -140,8 +167,8 @@ export function InvestmentRow({
             : "border-mist-200 dark:border-ink-700 text-ink-700 dark:text-mist-300 hover:border-wealth-400 hover:text-wealth-500",
         )}
       >
-        <i className="ti ti-plus text-sm" aria-hidden="true" />
-        Aportar
+        <i className={`ti ${isBasket ? "ti-list-details" : "ti-plus"} text-sm`} aria-hidden="true" />
+        {isBasket ? "Fondos" : "Aportar"}
       </button>
       <button onClick={onEdit} aria-label={`Editar ${inv.name}`} className={clsx(ACTION, "hover:text-wealth-500", isEditing && "!opacity-100 text-wealth-500")}>
         <i className="ti ti-pencil text-base" aria-hidden="true" />
@@ -198,6 +225,12 @@ export function InvestmentRow({
       {open && (
         <div className="px-4 pb-4 -mt-1">
           <div className="rounded-lg bg-mist-100 dark:bg-ink-800/60 border border-mist-200 dark:border-ink-700 p-3.5 space-y-3">
+            {isBasket && (
+              <div className="pb-3 border-b border-mist-200 dark:border-ink-700">
+                <BasketPanel inv={inv} onChanged={onChanged} />
+              </div>
+            )}
+            {isBasket && <p className="text-xs font-medium">Aportaciones</p>}
             <form onSubmit={addContribution} className="flex flex-wrap items-end gap-2">
               <div className="w-28">
                 <label className="field-label" htmlFor={`c-amount-${inv.id}`}>Importe (€)</label>
@@ -227,7 +260,9 @@ export function InvestmentRow({
               </button>
             </form>
             <p className="text-[11px] text-ink-600 dark:text-mist-400">
-              {isValue
+              {isBasket
+                ? "Se reparte entre los fondos según su peso actual y se suma al total aportado."
+                : isValue
                 ? "Se suma al total aportado y al valor actual. Cuando tu entidad te dé el valor real, actualízalo con el lápiz."
                 : `Si no indicas participaciones, se calculan con el precio actual (${formatEUR(Number(inv.currentPrice))}). Para que cuadre al céntimo, copia las de tu broker.`}
             </p>

@@ -182,6 +182,16 @@ Cubre el motor financiero (`lib/finance-engine/core.test.ts`): flujo mensual, pr
 - Motor puro `lib/finance-engine/contributions.ts` (15 tests). La ruta se probó de punta a punta contra Postgres 16 real con el motor de consultas de Prisma (16 pruebas: precio al crear, caché, aportar y deshacer, periódicas atrasadas, recordatorios, aislamiento entre usuarios, cron con secreto)
 - Variables nuevas en Vercel: `EODHD_API_KEY` (opcional: sin ella todo funciona con precios a mano) y `CRON_SECRET`. Migración `0006_investment_tracking` (solo añade columnas y una tabla)
 
+## Mejora — Carteras de fondos (PIAS unit linked con valor automático)
+
+- Tercer tipo de inversión, **Cartera de fondos** (`valuation = BASKET`): una lista de fondos (`investment_components`) con sus participaciones; el valor de la inversión es la suma de participaciones × valor liquidativo de cada fondo
+- El precio de cada fondo se actualiza solo con su símbolo EODHD (`ISIN.EUFUND`) en la tarea diaria y en *Actualizar precios*, una consulta por fondo y día (caché compartida)
+- Las aportaciones (manuales y periódicas) se reparten entre los fondos según su peso actual; se guarda el desglose (`transactions.breakdown`) para poder deshacerlas exactamente
+- Panel *Fondos* en la fila: peso, participaciones, precio y estado de cada fondo; añadir fondo con saldo + VL del extracto (calcula las participaciones exactas, que el extracto redondea) y ajustar cuando llega un extracto nuevo
+- Una cartera no genera el recordatorio de "actualiza el valor"; sí avisa si algún fondo no tiene precio automático
+- Motor puro `lib/finance-engine/basket.ts` (9 tests). 14 pruebas de punta a punta contra Postgres 16 real (crear, añadir fondos con precio, reparto y deshacer, ajuste con extracto, periódica, cron, aislamiento). Migración `0007_fund_baskets`. Siguen siendo 9 funciones
+- Los datos concretos de una cartera (fondos, participaciones) **no van en el código** (el repositorio es público): se cargan desde la app o con SQL directo en la base de datos
+
 ## Qué falta
 
 Las 10 fases del plan de desarrollo original están completas. Quedan pendientes, para cuando se decida priorizarlas:

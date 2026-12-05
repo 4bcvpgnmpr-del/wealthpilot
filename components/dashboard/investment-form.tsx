@@ -83,7 +83,12 @@ export function formToBody(f: FormState): { error: string } | { body: Record<str
   const num = (s: string) => Number(s.replace(",", "."));
   let quantity: number, purchasePrice: number, currentPrice: number;
 
-  if (f.valuation === "VALUE") {
+  if (f.valuation === "BASKET") {
+    purchasePrice = num(f.purchasePrice || "0");
+    if (!(purchasePrice >= 0)) return { error: "Introduce el total aportado hasta hoy." };
+    quantity = 1;
+    currentPrice = 0; // lo calcula el servidor con los fondos
+  } else if (f.valuation === "VALUE") {
     purchasePrice = num(f.purchasePrice || "0");
     currentPrice = f.currentPrice === "" ? purchasePrice : num(f.currentPrice);
     quantity = 1;
@@ -156,7 +161,8 @@ export function InvestmentForm({
   const [searchError, setSearchError] = useState<string | null>(null);
 
   const set = (patch: Partial<FormState>) => setForm({ ...form, ...patch });
-  const isValue = form.valuation === "VALUE";
+  const isBasket = form.valuation === "BASKET";
+  const isValue = form.valuation === "VALUE" || isBasket;
   const autoPrice = !isValue && Boolean(form.quoteSymbol) && priceProviderEnabled;
 
   async function search() {
@@ -194,11 +200,12 @@ export function InvestmentForm({
       {/* Tipo de seguimiento */}
       <div>
         <span className={label}>¿Cómo la sigues?</span>
-        <div role="radiogroup" className="grid sm:grid-cols-2 gap-2">
+        <div role="radiogroup" className="grid sm:grid-cols-3 gap-2">
           {(
             [
               ["UNITS", "Por participaciones", "ETF, acciones, criptomonedas… Precio automático si eliges su símbolo."],
-              ["VALUE", "Por valor total", "PIAS, seguros de ahorro, planes… Su valor lo apuntas tú."],
+              ["BASKET", "Cartera de fondos", "PIAS o planes con varios fondos. Se valora sola con el precio de cada fondo."],
+              ["VALUE", "Por valor total", "Seguros de ahorro, depósitos… Su valor lo apuntas tú."],
             ] as const
           ).map(([value, title, hint]) => (
             <button
@@ -376,7 +383,20 @@ export function InvestmentForm({
         </div>
       )}
 
-      {isValue ? (
+      {isBasket ? (
+        <div className="space-y-2">
+          <div className="grid sm:grid-cols-2 gap-3">
+            <Field id="inv-paid" label="Total aportado hasta hoy (€)" value={form.purchasePrice} onChange={(v) => set({ purchasePrice: v })} placeholder="1075" />
+            <div>
+              <label className={label} htmlFor="inv-date">Fecha de inicio</label>
+              <input id="inv-date" type="date" value={form.purchaseDate} onChange={(e) => set({ purchaseDate: e.target.value })} className="field-input" />
+            </div>
+          </div>
+          <p className="text-xs text-ink-600 dark:text-mist-400">
+            El valor actual no se escribe: es la suma de sus fondos. {editing ? "" : "Al guardar, pulsa «Fondos» en la fila para añadirlos desde tu extracto."}
+          </p>
+        </div>
+      ) : isValue ? (
         <div className="grid sm:grid-cols-3 gap-3">
           <Field id="inv-paid" label="Total aportado hasta hoy (€)" value={form.purchasePrice} onChange={(v) => set({ purchasePrice: v })} placeholder="900" />
           <Field id="inv-value" label="Valor actual (€)" value={form.currentPrice} onChange={(v) => set({ currentPrice: v })} placeholder="Lo que diga tu entidad" />
@@ -417,7 +437,12 @@ export function InvestmentForm({
           <span>
             <span className="block text-sm font-medium">Aportación periódica</span>
             <span className="block text-xs text-ink-600 dark:text-mist-400 mt-0.5">
-              Se registra sola en cada fecha. {isValue ? "Se suma al total aportado y al valor." : "Compra participaciones al precio de ese día."}
+              Se registra sola en cada fecha.{" "}
+              {isBasket
+                ? "Se reparte entre los fondos según su peso."
+                : isValue
+                ? "Se suma al total aportado y al valor."
+                : "Compra participaciones al precio de ese día."}
             </span>
           </span>
         </label>

@@ -9,6 +9,7 @@ import {
   type Valuation,
 } from "@/lib/finance-engine/contributions";
 import { recordWealthSnapshot } from "@/lib/wealth/snapshot";
+import { applyBreakdown, basketValue, splitContribution, type BasketComponent, type Breakdown } from "@/lib/finance-engine/basket";
 
 /**
  * Seguimiento de inversiones: precios automáticos y aportaciones periódicas.
@@ -65,6 +66,7 @@ function loadInvestments(where: { portfolio?: { userId: string } }) {
       recurringFrequency: true,
       recurringNextDate: true,
       portfolio: { select: { userId: true } },
+      components: { select: { id: true, quoteSymbol: true, units: true, price: true } },
     },
   });
 }
@@ -94,16 +96,59 @@ async function trackInvestments(investments: InvestmentRow[], maxAgeMs: number, 
 
   // 1) Precios: una consulta por símbolo distinto, con tope. Sin clave configurada
   //    no se intenta (las aportaciones periódicas sí se registran igualmente).
-  const symbols = hasPriceProvider()
-    ? [...new Set(investments.filter((i) => i.valuation !== "VALUE" && i.quoteSymbol).map((i) => i.quoteSymbol!))]
-    : [];
+  const wanted = [
+    ...investments.filter((i) => i.valuation === "UNITS" && i.quoteSymbol).map((i) => i.quoteSymbol!),
+    ...investments
+      .filter((i) => i.valuation === "BASKET")
+      .flatMap((i) => i.components.filter((c) => c.quoteSymbol).map((c) => c.quoteSymbol!)),
+  ];
+  const symbols = hasPriceProvider() ? [...new Set(wanted)] : [];
   const allowed = symbols.slice(0, MAX_SYMBOLS_PER_RUN);
   summary.symbolsSkipped = symbols.slice(MAX_SYMBOLS_PER_RUN);
   const quotes = new Map<string, QuoteResult>();
   for (const symbol of allowed) quotes.set(symbol, await getQuote(symbol, maxAgeMs, now));
 
+  // Carteras de fondos: precio de cada fondo y valor total = suma
   for (const inv of investments) {
-    if (inv.valuation === "VALUE" || !inv.quoteSymbol) continue;
+    if (inv.valuation !== "BASKET") continue;
+    const errors: string[] = [];
+    let updated = 0;
+    for (const c of inv.components) {
+      if (!c.quoteSymbol) continue;
+      const r = quotes.get(c.quoteSymbol);
+      if (!r) continue;
+      if (r.quote) {
+        await prisma.investmentComponent.update({
+          where: { id: c.id },
+          data: { price: r.quote.close, priceDate: new Date(`${r.quote.date}T00:00:00Z`), priceError: r.error },
+        });
+        c.price = r.quote.close as any;
+        updated++;
+      } else {
+        await prisma.investmentComponent.update({ where: { id: c.id }, data: { priceError: r.error } });
+      }
+      if (r.error) {
+        errors.push(`${c.quoteSymbol}: ${r.error}`);
+        summary.priceErrors.push({ investmentId: inv.id, symbol: c.quoteSymbol, error: r.error });
+      }
+    }
+    if (updated > 0 || errors.length > 0) {
+      const value = basketValue(inv.components.map(toBasketComponent));
+      await prisma.investment.update({
+        where: { id: inv.id },
+        data: {
+          currentPrice: value,
+          ...(updated > 0 ? { priceUpdatedAt: now } : {}),
+          priceError: errors.length ? `No se pudo actualizar ${errors.length} de ${inv.components.length} fondos (${errors[0]})` : null,
+        },
+      });
+      inv.currentPrice = value as any;
+      if (updated > 0) summary.pricesUpdated++;
+    }
+  }
+
+  for (const inv of investments) {
+    if (inv.valuation !== "UNITS" || !inv.quoteSymbol) continue;
     const r = quotes.get(inv.quoteSymbol);
     if (!r) continue;
     if (r.quote) {
@@ -127,6 +172,13 @@ async function trackInvestments(investments: InvestmentRow[], maxAgeMs: number, 
 
     const { due, next } = dueOccurrences(inv.recurringNextDate, frequency, now);
     if (due.length === 0) continue;
+
+    if (inv.valuation === "BASKET") {
+      const added = await addBasketContributions(inv, due.map((date) => ({ date, amount })), next, true);
+      if (added === null) continue;
+      summary.contributionsAdded += added;
+      continue;
+    }
 
     let holding = toHolding(inv);
     const created: { amount: number; units: number | null; price: number | null; date: Date }[] = [];
@@ -199,4 +251,103 @@ export async function runDailyTracking(now = new Date()) {
   for (const u of users) await recordWealthSnapshot(u.id);
 
   return { ...summary, snapshots: users.length };
+}
+
+// ────────────────────────────────
+// Carteras de fondos
+// ────────────────────────────────
+
+const toBasketComponent = (c: { id: string; units: unknown; price: unknown }): BasketComponent => ({
+  id: c.id,
+  units: Number(c.units),
+  price: c.price != null ? Number(c.price) : null,
+});
+
+/**
+ * Registra aportaciones en una cartera de fondos: reparte cada una entre los
+ * fondos según su peso, guarda el desglose (para poder deshacerla) y actualiza
+ * total aportado y valor. Devuelve cuántas se registraron, o null si no se pudo.
+ */
+export async function addBasketContributions(
+  inv: { id: string; purchasePrice: unknown; components: { id: string; units: unknown; price: unknown }[] },
+  items: { date: Date; amount: number }[],
+  nextDate: Date | null,
+  automatic: boolean,
+): Promise<number | null> {
+  let components = inv.components.map(toBasketComponent);
+  const rows: { date: Date; amount: number; breakdown: Breakdown }[] = [];
+  try {
+    for (const item of items) {
+      const breakdown = splitContribution(components, item.amount);
+      components = applyBreakdown(components, breakdown, 1);
+      rows.push({ ...item, breakdown });
+    }
+  } catch (e) {
+    await prisma.investment.update({
+      where: { id: inv.id },
+      data: { priceError: e instanceof Error ? e.message : "No se pudo registrar la aportación." },
+    });
+    return null;
+  }
+  const total = rows.reduce((s, r) => s + r.amount, 0);
+  await prisma.$transaction([
+    ...rows.map((r) =>
+      prisma.transaction.create({
+        data: {
+          investmentId: inv.id,
+          type: "CONTRIBUTION",
+          amount: r.amount,
+          date: r.date,
+          automatic,
+          breakdown: r.breakdown,
+        },
+      }),
+    ),
+    ...components.map((c) => prisma.investmentComponent.update({ where: { id: c.id }, data: { units: c.units } })),
+    prisma.investment.update({
+      where: { id: inv.id },
+      data: {
+        purchasePrice: Math.round((Number(inv.purchasePrice) + total) * 100) / 100,
+        currentPrice: basketValue(components),
+        ...(nextDate ? { recurringNextDate: nextDate } : {}),
+      },
+    }),
+  ]);
+  return rows.length;
+}
+
+/**
+ * Recalcula el valor de una cartera tras editar sus fondos. Los fondos con
+ * símbolo cuyo precio aún no se ha obtenido automáticamente (priceDate vacío,
+ * p. ej. recién añadidos con el valor liquidativo del extracto) se buscan ya,
+ * para comprobar el símbolo (1 consulta por fondo, con caché). Si falla, se
+ * mantiene el precio de partida y queda el aviso.
+ */
+export async function recomputeBasket(investmentId: string, now = new Date()) {
+  const components = await prisma.investmentComponent.findMany({ where: { investmentId } });
+  let fetched = 0;
+  if (hasPriceProvider()) {
+    for (const c of components) {
+      if (!c.quoteSymbol || c.priceDate != null) continue;
+      const r = await getQuote(c.quoteSymbol, 6 * HOUR, now);
+      const data = r.quote
+        ? { price: r.quote.close, priceDate: new Date(`${r.quote.date}T00:00:00Z`), priceError: r.error }
+        : { priceError: r.error };
+      const updated = await prisma.investmentComponent.update({ where: { id: c.id }, data });
+      c.price = updated.price;
+      c.priceError = updated.priceError;
+      if (r.quote) fetched++;
+    }
+  }
+  const errors = components.filter((c) => c.priceError).length;
+  const value = basketValue(components.map(toBasketComponent));
+  await prisma.investment.update({
+    where: { id: investmentId },
+    data: {
+      currentPrice: value,
+      ...(fetched > 0 ? { priceUpdatedAt: now } : {}),
+      priceError: errors ? `Hay ${errors} fondo(s) sin precio actualizado.` : null,
+    },
+  });
+  return value;
 }

@@ -13,7 +13,7 @@ export default async function InversionesPage() {
 
   const portfolio = await prisma.portfolio.findUnique({
     where: { userId },
-    include: { investments: { orderBy: { createdAt: "desc" } } },
+    include: { investments: { orderBy: { createdAt: "desc" }, include: { components: { orderBy: { createdAt: "asc" } } } } },
   });
 
   const serializedInvestments = (portfolio?.investments ?? []).map(normalizeInvestment);

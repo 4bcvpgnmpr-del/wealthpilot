@@ -104,3 +104,22 @@ describe("alertas de seguimiento de inversiones", () => {
     expect(a[0].message).toContain("SXR8.XETRA");
   });
 });
+
+describe("alertas de carteras de fondos", () => {
+  const today = new Date("2026-12-05T12:00:00Z");
+  it("una cartera de fondos no pide actualizar su valor a mano", () => {
+    expect(
+      generateInvestmentTrackingAlerts(
+        [{ name: "PIAS", valuation: "BASKET", quoteSymbol: null, priceUpdatedAt: new Date("2026-09-01T00:00:00Z"), priceError: null }],
+        today,
+      ),
+    ).toEqual([]);
+  });
+  it("sí avisa si algún fondo no se pudo actualizar", () => {
+    const a = generateInvestmentTrackingAlerts(
+      [{ name: "PIAS", valuation: "BASKET", quoteSymbol: null, priceUpdatedAt: null, priceError: "Hay 1 fondo(s) sin precio actualizado." }],
+      today,
+    );
+    expect(a[0].message).toBe('No se pudo actualizar "PIAS": Hay 1 fondo(s) sin precio actualizado.');
+  });
+});
