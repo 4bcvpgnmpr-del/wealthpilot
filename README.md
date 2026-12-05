@@ -211,6 +211,16 @@ Cubre el motor financiero (`lib/finance-engine/core.test.ts`): flujo mensual, pr
 - Aviso en Alertas al empezar cada trimestre para comprobar si la entidad ha cambiado el tipo (`rateSetAt`); se apaga al confirmar el tipo en el formulario
 - La tarea diaria recalcula el valor aunque no haya movimientos. 12 pruebas de punta a punta contra Postgres real. Migración `0009_guaranteed_interest`. Siguen siendo 9 funciones
 
+## Mejora — Pagos con tarjeta desde el móvil (gasto real del mes)
+
+- **Captura automática (Android):** MacroDroid lee la notificación de pago del banco y la envía a `POST /api/capture` con una clave personal (`Authorization: Bearer wp_…`). El servidor extrae importe y comercio (formatos de BBVA y WiZink probados) y descarta lo que no es un pago: transferencias, Bizum, recibos, extractos, devoluciones, códigos y compras rechazadas. La misma notificación repetida en menos de 3 minutos no se duplica.
+- **Clasificación de un toque:** un comercio conocido (supermercados, gasolineras, suscripciones, aerolíneas…) o ya aprendido se clasifica solo. Si es nuevo, queda «Por clasificar» en *Mi dinero → Gastos* con botones de categoría. Al elegir una, se aprende ese comercio (`merchant_rules`) y se clasifican también sus otros pagos pendientes.
+- **Gastado este mes:** gastos reales del mes (pagos con tarjeta y gastos puntuales) por categoría, comparados con lo previsto (gastos recurrentes), con aviso cuando una categoría se pasa. Se puede navegar entre meses.
+- **Claves del móvil** en *Plataformas → Conectar tu móvil*: se generan, se ven solo una vez, se guardan como hash SHA-256 y se pueden revocar (máximo 5). Incluye la guía de MacroDroid con los valores listos para copiar.
+- Sin funciones serverless nuevas: `capture` y `tokens` viven en la ruta unificada `[resource]` (siguen siendo 9 de 12).
+- Migración `0010_card_spending` (aditiva): `expenses.source/merchant/card/pending`, tablas `merchant_rules` y `api_tokens`.
+- Lógica pura en `lib/finance-engine/spending.ts` (lectura de notificaciones, comercios y resumen del mes) con tests.
+
 ## Qué falta
 
 Las 10 fases del plan de desarrollo original están completas. Quedan pendientes, para cuando se decida priorizarlas:

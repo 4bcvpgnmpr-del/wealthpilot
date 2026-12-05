@@ -38,6 +38,8 @@ model User {
   aiConversations  AIConversation[]
   categories       UserCategory[]
   wealthSnapshots  WealthSnapshot[]
+  merchantRules    MerchantRule[]
+  apiTokens        ApiToken[]
 
   sessions Session[]
   accounts Account[]
@@ -138,13 +140,51 @@ model Expense {
   amount     Decimal     @db.Decimal(14, 2)
   type       ExpenseType @default(VARIABLE)
   recurrence Recurrence  @default(MONTHLY)
-  startDate  DateTime    @default(now())
+  startDate  DateTime    @default(now()) // en un pago con tarjeta, el momento del pago
   endDate    DateTime?
+  // Pagos con tarjeta capturados desde el móvil (source = "CARD"). Son gastos
+  // reales puntuales (ONE_TIME): no cuentan en el presupuesto mensual recurrente,
+  // sino en "Gastado este mes".
+  source     String      @default("MANUAL") // MANUAL | CARD
+  merchant   String? // comercio tal como lo escribe el banco
+  card       String? // tarjeta o app de origen (BBVA, WiZink…)
+  pending    Boolean     @default(false) // true = falta elegir la categoría
   createdAt  DateTime    @default(now())
   updatedAt  DateTime    @updatedAt
 
   @@index([userId])
+  @@index([userId, source, startDate])
   @@map("expenses")
+}
+
+/// Categoría aprendida para un comercio: la próxima compra allí se clasifica sola.
+model MerchantRule {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  merchant  String // nombre normalizado (minúsculas, sin tildes ni números de tienda)
+  category  String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, merchant])
+  @@map("merchant_rules")
+}
+
+/// Clave personal para que el móvil envíe pagos sin iniciar sesión. Solo se
+/// guarda su hash: la clave completa se muestra una única vez al crearla.
+model ApiToken {
+  id         String    @id @default(cuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name       String
+  tokenHash  String    @unique
+  prefix     String // primeros caracteres, para reconocerla en la lista
+  lastUsedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([userId])
+  @@map("api_tokens")
 }
 
 model Asset {

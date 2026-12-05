@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { BROKER_ADAPTER_REGISTRY } from "@/lib/brokers/adapter";
 import { BrokerCard } from "@/components/dashboard/broker-card";
+import { PhoneConnect } from "@/components/dashboard/phone-connect";
 
 export default async function PlataformasPage() {
   const session = await getServerSession(authOptions);
@@ -22,6 +23,8 @@ export default async function PlataformasPage() {
           Conecta tus brokers y bancos para sincronizar tu cartera automáticamente.
         </p>
       </header>
+
+      <PhoneConnect />
 
       <div className="rounded-card p-4 bg-mist-200/50 dark:bg-ink-800 text-xs text-ink-600 dark:text-mist-400 flex items-start gap-2">
         <i className="ti ti-info-circle text-sm mt-0.5 shrink-0" aria-hidden="true" />

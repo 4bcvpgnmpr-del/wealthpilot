@@ -4,12 +4,24 @@ import { prisma } from "@/lib/db/client";
 import { getSessionUserId } from "@/lib/session";
 import { collidesWithDefault, type CategoryKind } from "@/lib/money/categories";
 import { recordWealthSnapshot } from "@/lib/wealth/snapshot";
+import {
+  MAX_TOKENS,
+  capturePayment,
+  learnFromClassification,
+  newToken,
+  readCaptureBody,
+  userFromBearer,
+} from "@/lib/spending/capture";
 
 // Ruta unificada de Mi Dinero: /api/income, /api/expenses, /api/assets,
 // /api/liabilities y /api/categories — cada uno con colección (GET/POST) e
 // item /{id} (GET/PATCH/DELETE). Antes eran 4 archivos = 4 funciones serverless;
 // juntarlos en uno deja el proyecto en 9 de las 12 que permite Vercel Hobby, con
 // las mismas URLs de siempre.
+//
+// Además:
+//   POST /api/capture   — el móvil envía un pago con tarjeta (clave personal, sin sesión)
+//   /api/tokens          — crear, listar y revocar esas claves personales
 //
 // Las rutas estáticas (/api/goals, /api/alerts, /api/auth…) tienen prioridad en
 // Next.js sobre este segmento dinámico, así que no hay interferencias. Cualquier
@@ -43,7 +55,13 @@ const ExpenseSchema = z.object({
   amount: z.number().positive("El importe debe ser mayor que 0."),
   type: z.enum(["FIXED", "VARIABLE"]),
   recurrence,
+  startDate: z.string().datetime().optional(), // fecha de un gasto puntual
 });
+
+const TokenSchema = z.object({
+  name: z.string().trim().min(1, "Ponle un nombre (por ejemplo, «Mi móvil»).").max(40, "Nombre demasiado largo."),
+});
+const TOKEN_FIELDS = { id: true, name: true, prefix: true, lastUsedAt: true, createdAt: true } as const;
 
 const AssetSchema = z.object({
   label: z.string().trim().min(1, "Ponle un nombre a este activo."),
@@ -137,6 +155,9 @@ export async function GET(_req: Request, { params }: Params) {
     const categories = await prisma.userCategory.findMany({ where: { userId }, orderBy: { createdAt: "asc" } });
     return json(categories);
   }
+  if (params.resource === "tokens") {
+    return json(await prisma.apiToken.findMany({ where: { userId }, select: TOKEN_FIELDS, orderBy: { createdAt: "desc" } }));
+  }
 
   const cfg = RESOURCES[params.resource];
   if (!cfg) return err("Recurso no encontrado.", 404);
@@ -150,9 +171,23 @@ export async function GET(_req: Request, { params }: Params) {
 }
 
 export async function POST(req: Request, { params }: Params) {
+  if (params.resource === "capture") return capture(req);
+
   const userId = await getSessionUserId();
   if (!userId) return err("No autenticado.", 401);
   if (getId(params)) return err("Método no permitido en este recurso.", 405);
+
+  if (params.resource === "tokens") {
+    const parsed = TokenSchema.safeParse(await readBody(req));
+    if (!parsed.success) return validationError(parsed.error);
+    if ((await prisma.apiToken.count({ where: { userId } })) >= MAX_TOKENS) {
+      return err(`Como máximo ${MAX_TOKENS} claves. Borra alguna que ya no uses.`, 409);
+    }
+    const { token, tokenHash, prefix } = newToken();
+    const created = await prisma.apiToken.create({ data: { userId, name: parsed.data.name, tokenHash, prefix }, select: TOKEN_FIELDS });
+    // La clave completa solo se devuelve ahora: en la base de datos queda su hash
+    return json({ ...created, token }, { status: 201 });
+  }
 
   if (params.resource === "categories") {
     const parsed = CategorySchema.safeParse(await readBody(req));
@@ -237,8 +272,16 @@ export async function PATCH(req: Request, { params }: Params) {
   const data = Object.fromEntries(
     Object.entries(parsed.data as Record<string, unknown>).filter(([, v]) => v !== undefined),
   );
+  // Elegir la categoría de un gasto lo da por clasificado
+  if (cfg.model === "expense" && data.category !== undefined) data.pending = false;
   const updated = await delegate(cfg.model).update({ where: { id }, data });
   await afterWealthChange(cfg, userId);
+
+  // Pago con tarjeta: recordar el comercio y clasificar sus otros pagos pendientes
+  if (cfg.model === "expense" && existing.source === "CARD" && typeof data.category === "string") {
+    const alsoClassified = await learnFromClassification(userId, existing, data.category);
+    return json({ ...updated, alsoClassified });
+  }
   return json(updated);
 }
 
@@ -255,6 +298,10 @@ export async function DELETE(_req: Request, { params }: Params) {
     await prisma.userCategory.delete({ where: { id } });
     return json({ deleted: true });
   }
+  if (params.resource === "tokens") {
+    const { count } = await prisma.apiToken.deleteMany({ where: { id, userId } });
+    return count ? json({ deleted: true }) : err("Clave no encontrada.", 404);
+  }
 
   const cfg = RESOURCES[params.resource];
   if (!cfg) return err("Recurso no encontrado.", 404);
@@ -265,4 +312,27 @@ export async function DELETE(_req: Request, { params }: Params) {
   await delegate(cfg.model).delete({ where: { id } });
   await afterWealthChange(cfg, userId);
   return json({ deleted: true });
+}
+
+// ────────────────────────────────
+// CAPTURA DESDE EL MÓVIL
+// ────────────────────────────────
+
+// POST /api/capture con "Authorization: Bearer wp_…". Acepta JSON
+// ({ text, amount, merchant, card }), formulario o el texto de la notificación tal
+// cual. Responde 200 también cuando la notificación no es un pago (status
+// "ignored"), para que el móvil no lo trate como un fallo. Con ?format=text
+// devuelve solo la frase para mostrarla en una notificación.
+async function capture(req: Request) {
+  const userId = await userFromBearer(req);
+  if (!userId) return err("Clave no válida. Genera una nueva en Plataformas → Conectar tu móvil.", 401);
+
+  const raw = await req.text().catch(() => "");
+  if (raw.length > 4000) return err("Notificación demasiado larga.", 413);
+  const result = await capturePayment(userId, readCaptureBody(raw, req.headers.get("content-type")));
+
+  if (new URL(req.url).searchParams.get("format") === "text") {
+    return new NextResponse(result.message, { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+  }
+  return json(result, { status: result.status === "saved" ? 201 : 200 });
 }

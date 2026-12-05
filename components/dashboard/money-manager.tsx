@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { clsx } from "clsx";
 import { IncomeTab } from "./income-tab";
 import { ExpenseTab } from "./expense-tab";
@@ -19,6 +19,17 @@ type TabKey = (typeof TABS)[number]["key"];
 
 export function MoneyManager({ initialData }: { initialData: any }) {
   const [activeTab, setActiveTab] = useState<TabKey>("ingresos");
+  // /mi-dinero?tab=gastos abre directamente una pestaña (la notificación del móvil
+  // lleva a los pagos por clasificar)
+  useEffect(() => {
+    const tab = new URLSearchParams(window.location.search).get("tab");
+    if (tab && TABS.some((t) => t.key === tab)) {
+      setActiveTab(tab as TabKey);
+      if (window.location.hash) {
+        setTimeout(() => document.querySelector(window.location.hash)?.scrollIntoView({ block: "start" }), 150);
+      }
+    }
+  }, []);
   // Las categorías propias viven aquí (no en cada pestaña) para que una creada o
   // renombrada se refleje al instante en todas.
   const [categories, setCategories] = useState<UserCategory[]>(initialData.categories ?? []);

@@ -118,7 +118,7 @@ export function LiabilitiesTab({
   const total = liabilities.reduce((sum, l) => sum + Number(l.outstanding), 0);
 
   return (
-    <div className="grid lg:grid-cols-[360px_1fr] gap-5">
+    <div className="grid grid-cols-1 lg:grid-cols-[360px_1fr] gap-5">
       <form ref={formRef} onSubmit={handleSubmit} className="card p-5 space-y-4 h-fit scroll-mt-4">
         <div className="flex items-center justify-between">
           <p className="text-sm font-medium">{editingId ? "Editar deuda" : "Añadir deuda"}</p>

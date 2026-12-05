@@ -8,16 +8,19 @@ import { formatEUR, RECURRENCE_LABEL, saveRecord, toMonthly } from "@/lib/money/
 import { MoneyRow } from "./money-row";
 import { IconPicker } from "./icon-picker";
 import { CategoryPicker, type UserCategory } from "./category-picker";
+import { CardSpending, type SpendExpense } from "./card-spending";
 
-type Expense = {
-  id: string;
-  label: string;
-  category: string;
-  icon: string | null;
-  amount: string;
-  type: "FIXED" | "VARIABLE";
-  recurrence: "ONE_TIME" | "MONTHLY" | "ANNUAL";
-};
+type Expense = SpendExpense;
+
+const toClient = (x: any): Expense => ({
+  ...x,
+  amount: String(x.amount),
+  startDate: new Date(x.startDate ?? Date.now()).toISOString(),
+  source: x.source ?? "MANUAL",
+  merchant: x.merchant ?? null,
+  card: x.card ?? null,
+  pending: Boolean(x.pending),
+});
 
 const TYPE_LABEL: Record<string, string> = { FIXED: "Fijo", VARIABLE: "Variable" };
 const EMPTY = { label: "", category: "vivienda", icon: null as string | null, amount: "", type: "FIXED", recurrence: "MONTHLY" };
@@ -27,11 +30,11 @@ export function ExpenseTab({
   categories,
   onCategoriesChange,
 }: {
-  initialExpenses: Expense[];
+  initialExpenses: any[];
   categories: UserCategory[];
   onCategoriesChange: (next: UserCategory[]) => void;
 }) {
-  const [expenses, setExpenses] = useState(initialExpenses);
+  const [expenses, setExpenses] = useState<Expense[]>(() => initialExpenses.map(toClient));
   const [form, setForm] = useState(EMPTY);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -68,7 +71,7 @@ export function ExpenseTab({
     setSubmitting(false);
     if (!result.ok) return setError(result.error);
 
-    const saved = { ...result.data, amount: String(result.data.amount) };
+    const saved = toClient(result.data);
     setExpenses(editingId ? expenses.map((x) => (x.id === editingId ? saved : x)) : [saved, ...expenses]);
     cancelEdit();
     router.refresh();
@@ -88,10 +91,14 @@ export function ExpenseTab({
     }
   }
 
-  const totalMonthly = toMonthly(expenses);
+  // Los pagos con tarjeta viven en "Gastado este mes"; aquí, los gastos que apuntas tú
+  const manual = expenses.filter((x) => x.source !== "CARD");
+  const totalMonthly = toMonthly(manual);
 
   return (
-    <div className="grid lg:grid-cols-[360px_1fr] gap-5">
+    <>
+    <CardSpending expenses={expenses} onChange={setExpenses} categories={categories} />
+    <div className="grid grid-cols-1 lg:grid-cols-[360px_1fr] gap-5">
       <form ref={formRef} onSubmit={handleSubmit} className="card p-5 space-y-4 h-fit scroll-mt-4">
         <div className="flex items-center justify-between">
           <p className="text-sm font-medium">{editingId ? "Editar gasto" : "Añadir gasto"}</p>
@@ -172,20 +179,20 @@ export function ExpenseTab({
 
       <div className="card p-5">
         <div className="flex items-baseline justify-between mb-1">
-          <p className="text-sm font-medium">Tus gastos</p>
-          {expenses.length > 0 && (
+          <p className="text-sm font-medium">Tus gastos previstos</p>
+          {manual.length > 0 && (
             <p className="text-xs text-ink-600 dark:text-mist-400">
               <span className="mono-data text-signal-red font-medium">{formatEUR(totalMonthly)}</span> / mes
             </p>
           )}
         </div>
-        {expenses.length === 0 ? (
+        {manual.length === 0 ? (
           <p className="text-sm text-ink-600 dark:text-mist-400 py-10 text-center">
             Todavía no has añadido ningún gasto.
           </p>
         ) : (
           <div className="mt-2">
-            {expenses.map((x) => {
+            {manual.map((x) => {
               const cat = resolveCategory(options, x.category, x.icon);
               return (
                 <MoneyRow
@@ -205,5 +212,6 @@ export function ExpenseTab({
         )}
       </div>
     </div>
+    </>
   );
 }
