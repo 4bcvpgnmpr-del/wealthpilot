@@ -9,7 +9,7 @@ import {
 
 describe("categorías de Mi Dinero", () => {
   it("las claves predefinidas coinciden con los valores ya guardados en la BD desde la Fase 2", () => {
-    expect(DEFAULT_CATEGORIES.INCOME.map((c) => c.key)).toEqual(["salario", "alquileres", "trabajos_extra", "dividendos", "otros"]);
+    expect(DEFAULT_CATEGORIES.INCOME.map((c) => c.key)).toEqual(["salario", "alquileres", "trabajos_extra", "dividendos", "prestaciones", "otros"]);
     expect(DEFAULT_CATEGORIES.ASSET.map((c) => c.key)).toEqual(["CASH", "BANK_ACCOUNT", "DEPOSIT", "EMERGENCY_FUND", "OTHER"]);
     expect(DEFAULT_CATEGORIES.LIABILITY.map((c) => c.key)).toEqual(["hipoteca", "prestamo_personal", "prestamo_coche", "tarjeta", "otros"]);
     expect(DEFAULT_CATEGORIES.EXPENSE).toHaveLength(9);

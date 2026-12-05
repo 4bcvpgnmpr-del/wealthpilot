@@ -1,4 +1,4 @@
-// Gastos reales: pagos con tarjeta que llegan desde el móvil.
+// Gastos e ingresos reales: notificaciones del banco que llegan desde el móvil.
 //
 // Funciones puras (sin base de datos), para poder probarlas a fondo:
 // - parsePaymentText: lee el texto de la notificación del banco (importe y comercio).
@@ -6,22 +6,39 @@
 //   número de tienda, ciudad o forma jurídica, y aplican la categoría aprendida.
 // - monthlySpending: lo gastado en el mes por categoría frente a lo previsto.
 
+export type MoneyKind = "EXPENSE" | "INCOME";
+
 export type ParsedPayment =
-  | { ok: true; amount: number; merchant: string | null }
+  | {
+      ok: true;
+      kind: MoneyKind; // gasto (pago, compra, recibo) o ingreso (transferencia, Bizum, pensión…)
+      amount: number;
+      merchant: string | null; // comercio o quien te paga
+      label: string | null; // nombre a mostrar si no hay comercio ("Pensión", "Transferencia recibida")
+    }
   | { ok: false; reason: string };
 
-// Notificaciones que NO son un pago: devoluciones, ingresos, códigos de
-// verificación, retiradas en cajero o compras rechazadas.
+// Notificaciones que no se apuntan nunca.
 const IGNORE: [RegExp, string][] = [
-  [/devoluci|reembols|\babono\b|abonad/i, "Es una devolución, no un gasto."],
-  [/has recibido|te ha (enviado|pagado)|te han (enviado|pagado)|ingreso|n[oó]mina|transferencia recibida|bizum recibido/i, "Es un ingreso, no un gasto."],
-  [/c[oó]digo|\bclave\b|\botp\b|verifica|contrase/i, "Es un código de verificación, no un pago."],
+  [/c[oó]digo|\bclave\b|\botp\b|verifica|contrase/i, "Es un código de verificación, no un movimiento."],
+  [/rechazad|denegad|no se ha podido|no autorizad|cancelad|anulad/i, "La operación no se completó."],
   [/cajero|retirada|reintegro/i, "Es una retirada de efectivo."],
-  [/transferencia|bizum|traspaso|domiciliad|\brecibo\b/i, "No es un pago con tarjeta."],
-  [/rechazad|denegad|no se ha podido|no autorizad|cancelad|anulad/i, "La compra no se completó."],
+  [/redondeo/i, "Es el redondeo a tu hucha: no es un gasto."],
+  [/devoluci|reembols/i, "Es una devolución de una compra: no la cuento como ingreso."],
+  // El recibo de la tarjeta de crédito: sus compras ya se apuntaron una a una
+  [/(recibo|adeudo|cargo).{0,80}(wizink|tarjeta de cr[eé]dito)|(wizink|tarjeta de cr[eé]dito).{0,80}(recibo|adeudo)/i,
+    "Es el recibo de tu tarjeta de crédito: sus compras ya están apuntadas una a una."],
 ];
 
-const NUM = String.raw`\d{1,3}(?:[.\s ]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?`;
+// Dinero que entra
+const INCOME = /has recibido|te ha(?:n)? (?:enviado|pagado|transferido)|\babono de\b|\babonad|ingreso en (?:tu )?(?:tarjeta|cuenta)|ingreso de|transferencia recibida|bizum recibido|n[oó]mina|pensi[oó]n|prestaci[oó]n/i;
+// Dinero que sale pero no es un gasto que podamos clasificar (a otra cuenta o a una persona)
+const OUTGOING_TRANSFER = /transferencia (?:enviada|emitida|realizada)|has (?:enviado|transferido)|bizum (?:enviado|emitido)|traspaso/i;
+
+// Números de documento, cuentas o tarjetas que pueden ir en un concepto: nunca se guardan
+const PERSONAL_IDS = /\b[XYZ]?\d{7,8}[A-Z]\b|\b[A-Z]{2}\d{2}(?:\s?\d{4}){4,5}\b|\b\d{6,}\b/g;
+
+const NUM = String.raw`\d{1,3}(?:[.\s ]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?`;
 const AMOUNT_AFTER = new RegExp(String.raw`(${NUM})\s*(?:€|eur(?:os?)?\b)`, "i");
 const AMOUNT_BEFORE = new RegExp(String.raw`(?:€|\beur\b)\s*(${NUM})`, "i");
 
@@ -45,17 +62,62 @@ export function parseAmount(raw: string): number | null {
 // Palabras tras las que acaba el nombre del comercio en las notificaciones
 const MERCHANT_END = /\s+(?:con\s+(?:tu|la|su)|por\s+(?:un\s+)?(?:importe|valor)|por\s+\d|el\s+d[ií]a|a\s+las|desde|mediante|usando|tarjeta|\(|-\s)|\.\s+(?=[A-ZÁÉÍÓÚÑ][a-záéíóúñ])|[;|·•]\s|\.$|$/;
 
-/** Lee importe y comercio del texto de una notificación de pago. */
+/** Lee tipo (gasto o ingreso), importe y comercio de una notificación del banco. */
 export function parsePaymentText(text: string): ParsedPayment {
   const t = text.replace(/\s+/g, " ").trim();
   if (!t) return { ok: false, reason: "La notificación llegó vacía." };
   for (const [re, reason] of IGNORE) if (re.test(t)) return { ok: false, reason };
 
+  const income = INCOME.test(t);
+  if (!income && OUTGOING_TRANSFER.test(t)) {
+    return { ok: false, reason: "Es una transferencia o Bizum enviado: no lo apunto como gasto." };
+  }
+
   const m = t.match(AMOUNT_AFTER) ?? t.match(AMOUNT_BEFORE);
   const amount = m ? parseAmount(m[1]) : null;
   if (amount == null) return { ok: false, reason: "No encuentro el importe en la notificación." };
 
-  return { ok: true, amount, merchant: extractMerchant(t) };
+  if (income) {
+    const payer = extractPayer(t);
+    return { ok: true, kind: "INCOME", amount, merchant: payer, label: payer ? null : incomeLabel(t) };
+  }
+  // "Se ha cargado en tu cuenta un adeudo de PAYPAL EUROPE S.A.R.L. de 0,96 EUR"
+  const debit = t.match(/(?:adeudo|recibo|cargo)\s+de\s+(.+?)\s+(?:de|por)\s+\d/i);
+  const merchant = debit
+    ? cleanMerchant(stripLegal(debit[1]))
+    : extractMerchant(t) ?? extractPayer(t); // "Cargo de 45,00 € de IBERDROLA"
+  return { ok: true, kind: "EXPENSE", amount, merchant, label: null };
+}
+
+/** "PayPal Europe S.a.r.l. et Cie S.C.A" → "PayPal Europe" */
+function stripLegal(s: string) {
+  return s.replace(/,?\s+(?:s\.?\s?a\.?\s?r\.?\s?l|s\.?\s?a\.?\s?u|s\.?\s?l\.?\s?u|s\.?\s?a|s\.?\s?l)\b.*$/i, "");
+}
+
+/** Quién te paga: "Has recibido 15,00 EUR de BET365 … en tu tarjeta", "un BIZUM de 2,70 EUR de ANA por cena" o el concepto. */
+function extractPayer(t: string): string | null {
+  const from = t.match(/(?:€|\beur(?:os)?\b)\s+de\s+(.+?)(?:\s+por\s+|\s+en\s+(?:tu|su|la)\b|\s+con\s+concepto|\.\s+(?=[A-ZÁÉÍÓÚÑ][a-záéíóúñ])|\.$|$)/i);
+  if (from) {
+    const name = cleanMerchant(stripLegal(from[1].replace(PERSONAL_IDS, " ")));
+    if (name) return name;
+  }
+  const concept = t.match(/concepto:?\s*(.+)$/i)?.[1];
+  if (concept) {
+    const name = cleanMerchant(concept.replace(PERSONAL_IDS, " ").replace(/^[-–\s]+|[-–\s]+$/g, ""));
+    if (name && /[a-z]/i.test(name)) return name;
+  }
+  return null;
+}
+
+/** Nombre para un ingreso sin pagador: "Pensión", "Nómina", "Transferencia recibida"… */
+function incomeLabel(t: string): string {
+  if (/n[oó]mina/i.test(t)) return "Nómina";
+  if (/pensi[oó]n/i.test(t)) return "Pensión";
+  if (/prestaci[oó]n/i.test(t)) return "Prestación";
+  if (/bizum/i.test(t)) return "Bizum recibido";
+  if (/transferencia/i.test(t)) return "Transferencia recibida";
+  if (/tarjeta/i.test(t)) return "Ingreso en tarjeta";
+  return "Ingreso";
 }
 
 function extractMerchant(t: string): string | null {
@@ -153,6 +215,22 @@ export function categorize(learned: Rule[], merchant: string | null): { category
   if (mine) return { category: mine.category, learned: true };
   const known = findRule(KNOWN_RULES, merchant);
   return known ? { category: known.category, learned: false } : null;
+}
+
+// Ingresos que se reconocen por el texto de la notificación
+const KNOWN_INCOME: [RegExp, string][] = [
+  [/n[oó]mina|salario|sueldo/i, "salario"],
+  [/pensi[oó]n|prestaci[oó]n|ingreso m[ií]n|imv|sepe|seguridad social|inss|subsidio/i, "prestaciones"],
+  [/dividendo/i, "dividendos"],
+  [/alquiler|arrendamiento/i, "alquileres"],
+];
+
+/** Categoría de un ingreso: lo aprendido de ese pagador y, si no, el texto de la notificación. */
+export function categorizeIncome(learned: Rule[], payer: string | null, text: string): { category: string; learned: boolean } | null {
+  const mine = payer ? findRule(learned, payer) : null;
+  if (mine) return { category: mine.category, learned: true };
+  for (const [re, category] of KNOWN_INCOME) if (re.test(text)) return { category, learned: false };
+  return null;
 }
 
 /** Nombre bonito para mostrar: "MERCADONA VALENCIA" → "Mercadona Valencia". */

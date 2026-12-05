@@ -2,7 +2,9 @@ import { createHash, randomBytes } from "crypto";
 import { prisma } from "@/lib/db/client";
 import {
   categorize,
+  categorizeIncome,
   findRule,
+  type MoneyKind,
   normalizeMerchant,
   parseAmount,
   parsePaymentText,
@@ -10,8 +12,9 @@ import {
 } from "@/lib/finance-engine/spending";
 import { DEFAULT_CATEGORIES } from "@/lib/money/categories";
 
-// Pagos con tarjeta que llegan desde el móvil (MacroDroid u otra app que lea
-// las notificaciones del banco) y su clasificación de un toque.
+// Movimientos que llegan desde el móvil (MacroDroid u otra app que lea las
+// notificaciones del banco): pagos y recibos como gastos; transferencias, Bizum
+// o pensión como ingresos. Y su clasificación de un toque.
 
 export const MAX_TOKENS = 5;
 const DUPLICATE_WINDOW_MS = 3 * 60_000; // la misma notificación a veces llega dos veces
@@ -52,11 +55,12 @@ export type CaptureInput = {
   merchant?: string;
   card?: string; // nombre de la app o tarjeta (BBVA, WiZink…)
   date?: string;
+  kind?: MoneyKind; // solo cuando se envía el importe a mano (por defecto, gasto)
 };
 
 export type CaptureResult =
   | { status: "ignored"; message: string }
-  | { status: "saved" | "duplicate"; message: string; pending: boolean; expense: any };
+  | { status: "saved" | "duplicate"; kind: MoneyKind; message: string; pending: boolean; record: any };
 
 /** Lee el cuerpo tal como lo mande el móvil: JSON, formulario o texto plano. */
 export function readCaptureBody(raw: string, contentType: string | null): CaptureInput {
@@ -67,7 +71,8 @@ export function readCaptureBody(raw: string, contentType: string | null): Captur
       const o = JSON.parse(s);
       if (o && typeof o === "object") {
         const str = (v: unknown) => (v == null || v === "" ? undefined : String(v));
-        return { text: str(o.text ?? o.notification), amount: str(o.amount), merchant: str(o.merchant), card: str(o.card ?? o.app), date: str(o.date) };
+        const kind = o.kind === "INCOME" || o.kind === "EXPENSE" ? o.kind : undefined;
+        return { text: str(o.text ?? o.notification), amount: str(o.amount), merchant: str(o.merchant), card: str(o.card ?? o.app), date: str(o.date), kind };
       }
     } catch {
       /* no era JSON: lo tratamos como texto */
@@ -91,16 +96,21 @@ function cardName(input: CaptureInput): string | null {
 
 const eur = (n: number) => new Intl.NumberFormat("es-ES", { style: "currency", currency: "EUR" }).format(n);
 
-function categoryLabel(key: string) {
-  const def = DEFAULT_CATEGORIES.EXPENSE.find((c) => c.key === key);
-  if (def) return def.label;
-  return key; // las categorías propias se guardan por su nombre
+function categoryLabel(kind: MoneyKind, key: string) {
+  const def = DEFAULT_CATEGORIES[kind].find((c) => c.key === key);
+  return def ? def.label : key; // las categorías propias se guardan por su nombre
 }
 
-/** Registra un pago con tarjeta como gasto real del día. */
+// Gastos e ingresos se guardan en tablas distintas con los mismos campos de captura
+const table = (kind: MoneyKind): any => (kind === "INCOME" ? prisma.income : prisma.expense);
+
+/** Registra un movimiento del banco como gasto o ingreso real del día. */
 export async function capturePayment(userId: string, input: CaptureInput): Promise<CaptureResult> {
   let amount: number | null = null;
   let merchant: string | null = input.merchant?.trim() || null;
+  let kind: MoneyKind = input.kind ?? "EXPENSE";
+  let fallbackLabel: string | null = null;
+  let isCard = true;
 
   if (input.amount != null && input.amount !== "") {
     amount = typeof input.amount === "number" ? input.amount : parseAmount(String(input.amount));
@@ -109,76 +119,89 @@ export async function capturePayment(userId: string, input: CaptureInput): Promi
     const parsed = parsePaymentText(input.text ?? "");
     if (!parsed.ok) return { status: "ignored", message: parsed.reason };
     amount = parsed.amount;
+    kind = parsed.kind;
     merchant = merchant ?? parsed.merchant;
+    fallbackLabel = parsed.label;
+    isCard = kind === "EXPENSE" && !/recibo|adeudo|cargo/i.test(input.text ?? "");
   }
   amount = Math.round(amount * 100) / 100;
 
   const when = input.date && !Number.isNaN(Date.parse(input.date)) ? new Date(input.date) : new Date();
-  const label = merchant ? prettyMerchant(merchant) : "Pago con tarjeta";
+  const income = kind === "INCOME";
+  const label = merchant ? prettyMerchant(merchant) : fallbackLabel ?? (income ? "Ingreso" : "Pago con tarjeta");
+  const source = income || !isCard ? "BANK" : "CARD";
 
   // ¿Ya lo tenemos? (misma cantidad y comercio hace un momento)
-  const recent = await prisma.expense.findMany({
+  const recent = await table(kind).findMany({
     where: {
       userId,
-      source: "CARD",
+      NOT: { source: "MANUAL" },
       amount,
       startDate: { gte: new Date(when.getTime() - DUPLICATE_WINDOW_MS), lte: new Date(when.getTime() + DUPLICATE_WINDOW_MS) },
     },
   });
   const key = merchant ? normalizeMerchant(merchant) : "";
-  const dup = recent.find((e) => (e.merchant ? normalizeMerchant(e.merchant) : "") === key);
+  const dup = recent.find((e: any) => (e.merchant ? normalizeMerchant(e.merchant) : "") === key && (key || e.label === label));
   if (dup) {
-    return { status: "duplicate", pending: dup.pending, expense: dup, message: `${eur(amount)} en ${dup.label} ya estaba apuntado.` };
+    return { status: "duplicate", kind, pending: dup.pending, record: dup, message: `${eur(amount)} de ${dup.label} ya estaba apuntado.` };
   }
 
-  const rules = await prisma.merchantRule.findMany({ where: { userId }, select: { merchant: true, category: true } });
-  const match = categorize(rules, merchant);
+  const rules = await prisma.merchantRule.findMany({ where: { userId, kind }, select: { merchant: true, category: true } });
+  const match = income ? categorizeIncome(rules, merchant, input.text ?? label) : categorize(rules, merchant);
 
-  const expense = await prisma.expense.create({
-    data: {
-      userId,
-      label,
-      category: match?.category ?? "otros",
-      amount,
-      type: "VARIABLE",
-      recurrence: "ONE_TIME",
-      startDate: when,
-      source: "CARD",
-      merchant,
-      card: cardName(input),
-      pending: !match,
-    },
-  });
+  const data: Record<string, unknown> = {
+    userId,
+    label,
+    category: match?.category ?? "otros",
+    amount,
+    recurrence: "ONE_TIME",
+    startDate: when,
+    source,
+    merchant,
+    card: cardName(input),
+    pending: !match,
+  };
+  if (!income) data.type = "VARIABLE";
+  const record = await table(kind).create({ data });
 
-  const message = match
-    ? `${eur(amount)} en ${label} → ${categoryLabel(match.category)}`
-    : `${eur(amount)} en ${label}. Toca para elegir en qué gasto va.`;
-  return { status: "saved", pending: !match, expense, message };
+  const message = income
+    ? match
+      ? `+${eur(amount)} de ${label} → ${categoryLabel(kind, match.category)}`
+      : `+${eur(amount)} de ${label}. Toca para elegir qué ingreso es.`
+    : match
+      ? `${eur(amount)} en ${label} → ${categoryLabel(kind, match.category)}`
+      : `${eur(amount)} en ${label}. Toca para elegir en qué gasto va.`;
+  return { status: "saved", kind, pending: !match, record, message };
 }
 
 /**
- * Tras elegir la categoría de un pago con tarjeta: aprende el comercio y
- * clasifica también los demás pagos pendientes del mismo comercio.
- * Devuelve los ids de esos otros pagos.
+ * Tras elegir la categoría de un movimiento del banco: aprende el comercio (o
+ * quién paga) y clasifica también los demás pendientes del mismo origen.
+ * Devuelve los ids de esos otros movimientos.
  */
-export async function learnFromClassification(userId: string, expense: { id: string; merchant: string | null }, category: string) {
-  if (!expense.merchant) return [];
-  const merchant = normalizeMerchant(expense.merchant);
+export async function learnFromClassification(
+  userId: string,
+  kind: MoneyKind,
+  record: { id: string; merchant: string | null },
+  category: string,
+) {
+  if (!record.merchant) return [];
+  const merchant = normalizeMerchant(record.merchant);
   if (!merchant) return [];
   await prisma.merchantRule.upsert({
-    where: { userId_merchant: { userId, merchant } },
-    create: { userId, merchant, category },
+    where: { userId_kind_merchant: { userId, kind, merchant } },
+    create: { userId, kind, merchant, category },
     update: { category },
   });
 
-  const pending = await prisma.expense.findMany({
-    where: { userId, source: "CARD", pending: true, NOT: { id: expense.id } },
+  const pending: { id: string; merchant: string | null }[] = await table(kind).findMany({
+    where: { userId, NOT: [{ source: "MANUAL" }, { id: record.id }], pending: true },
     select: { id: true, merchant: true },
   });
   const rule = [{ merchant, category }];
   const same = pending.filter((p) => p.merchant && findRule(rule, p.merchant)).map((p) => p.id);
   if (same.length) {
-    await prisma.expense.updateMany({ where: { id: { in: same }, userId }, data: { category, pending: false } });
+    await table(kind).updateMany({ where: { id: { in: same }, userId }, data: { category, pending: false } });
   }
   return same;
 }

@@ -10,7 +10,7 @@ import { IconPicker } from "./icon-picker";
 import { CategoryPicker, type UserCategory } from "./category-picker";
 import { CardSpending, type SpendExpense } from "./card-spending";
 
-type Expense = SpendExpense;
+type Expense = SpendExpense & { type: "FIXED" | "VARIABLE" };
 
 const toClient = (x: any): Expense => ({
   ...x,
@@ -20,6 +20,7 @@ const toClient = (x: any): Expense => ({
   merchant: x.merchant ?? null,
   card: x.card ?? null,
   pending: Boolean(x.pending),
+  type: x.type === "FIXED" ? "FIXED" : "VARIABLE",
 });
 
 const TYPE_LABEL: Record<string, string> = { FIXED: "Fijo", VARIABLE: "Variable" };
@@ -92,12 +93,12 @@ export function ExpenseTab({
   }
 
   // Los pagos con tarjeta viven en "Gastado este mes"; aquí, los gastos que apuntas tú
-  const manual = expenses.filter((x) => x.source !== "CARD");
+  const manual = expenses.filter((x) => x.source === "MANUAL");
   const totalMonthly = toMonthly(manual);
 
   return (
     <>
-    <CardSpending expenses={expenses} onChange={setExpenses} categories={categories} />
+    <CardSpending expenses={expenses} onChange={(next) => setExpenses(next.map(toClient))} categories={categories} />
     <div className="grid grid-cols-1 lg:grid-cols-[360px_1fr] gap-5">
       <form ref={formRef} onSubmit={handleSubmit} className="card p-5 space-y-4 h-fit scroll-mt-4">
         <div className="flex items-center justify-between">

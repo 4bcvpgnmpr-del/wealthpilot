@@ -116,12 +116,19 @@ model Income {
   icon       String? // emoji elegido por el usuario; null = icono por defecto de la categoría
   amount     Decimal    @db.Decimal(14, 2)
   recurrence Recurrence @default(MONTHLY)
-  startDate  DateTime   @default(now())
+  startDate  DateTime   @default(now()) // en un ingreso del banco, el momento en que llegó
   endDate    DateTime?
+  // Ingresos que llegan desde el móvil (source = "BANK"): transferencias, Bizum,
+  // pensión… Son puntuales (ONE_TIME) y cuentan en "Ingresado este mes".
+  source     String     @default("MANUAL") // MANUAL | BANK
+  merchant   String? // quien paga, tal como lo escribe el banco
+  card       String? // app de origen (BBVA…)
+  pending    Boolean    @default(false) // true = falta elegir la categoría
   createdAt  DateTime   @default(now())
   updatedAt  DateTime   @updatedAt
 
   @@index([userId])
+  @@index([userId, source, startDate])
   @@map("incomes")
 }
 
@@ -145,7 +152,7 @@ model Expense {
   // Pagos con tarjeta capturados desde el móvil (source = "CARD"). Son gastos
   // reales puntuales (ONE_TIME): no cuentan en el presupuesto mensual recurrente,
   // sino en "Gastado este mes".
-  source     String      @default("MANUAL") // MANUAL | CARD
+  source     String      @default("MANUAL") // MANUAL | CARD (pago con tarjeta) | BANK (recibo)
   merchant   String? // comercio tal como lo escribe el banco
   card       String? // tarjeta o app de origen (BBVA, WiZink…)
   pending    Boolean     @default(false) // true = falta elegir la categoría
@@ -157,17 +164,18 @@ model Expense {
   @@map("expenses")
 }
 
-/// Categoría aprendida para un comercio: la próxima compra allí se clasifica sola.
+/// Categoría aprendida para un comercio (o para quien te paga): la próxima vez se clasifica sola.
 model MerchantRule {
   id        String   @id @default(cuid())
   userId    String
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind      String   @default("EXPENSE") // EXPENSE | INCOME
   merchant  String // nombre normalizado (minúsculas, sin tildes ni números de tienda)
   category  String
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  @@unique([userId, merchant])
+  @@unique([userId, kind, merchant])
   @@map("merchant_rules")
 }
 

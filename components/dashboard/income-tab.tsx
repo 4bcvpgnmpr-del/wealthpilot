@@ -8,15 +8,19 @@ import { formatEUR, RECURRENCE_LABEL, saveRecord, toMonthly } from "@/lib/money/
 import { MoneyRow } from "./money-row";
 import { IconPicker } from "./icon-picker";
 import { CategoryPicker, type UserCategory } from "./category-picker";
+import { CardSpending, type SpendExpense } from "./card-spending";
 
-type Income = {
-  id: string;
-  label: string;
-  category: string;
-  icon: string | null;
-  amount: string;
-  recurrence: "ONE_TIME" | "MONTHLY" | "ANNUAL";
-};
+type Income = SpendExpense;
+
+const toClient = (x: any): Income => ({
+  ...x,
+  amount: String(x.amount),
+  startDate: new Date(x.startDate ?? Date.now()).toISOString(),
+  source: x.source ?? "MANUAL",
+  merchant: x.merchant ?? null,
+  card: x.card ?? null,
+  pending: Boolean(x.pending),
+});
 
 const EMPTY = { label: "", category: "salario", icon: null as string | null, amount: "", recurrence: "MONTHLY" };
 
@@ -25,11 +29,11 @@ export function IncomeTab({
   categories,
   onCategoriesChange,
 }: {
-  initialIncomes: Income[];
+  initialIncomes: any[];
   categories: UserCategory[];
   onCategoriesChange: (next: UserCategory[]) => void;
 }) {
-  const [incomes, setIncomes] = useState(initialIncomes);
+  const [incomes, setIncomes] = useState<Income[]>(() => initialIncomes.map(toClient));
   const [form, setForm] = useState(EMPTY);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -66,7 +70,7 @@ export function IncomeTab({
     setSubmitting(false);
     if (!result.ok) return setError(result.error);
 
-    const saved = { ...result.data, amount: String(result.data.amount) };
+    const saved = toClient(result.data);
     setIncomes(editingId ? incomes.map((i) => (i.id === editingId ? saved : i)) : [saved, ...incomes]);
     cancelEdit();
     router.refresh();
@@ -86,9 +90,13 @@ export function IncomeTab({
     }
   }
 
-  const totalMonthly = toMonthly(incomes);
+  // Los ingresos del banco viven en "Ingresado este mes"; aquí, los que apuntas tú
+  const manual = incomes.filter((i) => i.source === "MANUAL");
+  const totalMonthly = toMonthly(manual);
 
   return (
+    <>
+    <CardSpending kind="INCOME" expenses={incomes} onChange={(next) => setIncomes(next.map(toClient))} categories={categories} />
     <div className="grid grid-cols-1 lg:grid-cols-[360px_1fr] gap-5">
       <form ref={formRef} onSubmit={handleSubmit} className="card p-5 space-y-4 h-fit scroll-mt-4">
         <div className="flex items-center justify-between">
@@ -160,20 +168,20 @@ export function IncomeTab({
 
       <div className="card p-5">
         <div className="flex items-baseline justify-between mb-1">
-          <p className="text-sm font-medium">Tus ingresos</p>
-          {incomes.length > 0 && (
+          <p className="text-sm font-medium">Tus ingresos previstos</p>
+          {manual.length > 0 && (
             <p className="text-xs text-ink-600 dark:text-mist-400">
               <span className="mono-data text-wealth-500 font-medium">{formatEUR(totalMonthly)}</span> / mes
             </p>
           )}
         </div>
-        {incomes.length === 0 ? (
+        {manual.length === 0 ? (
           <p className="text-sm text-ink-600 dark:text-mist-400 py-10 text-center">
             Todavía no has añadido ningún ingreso.
           </p>
         ) : (
           <div className="mt-2">
-            {incomes.map((i) => {
+            {manual.map((i) => {
               const cat = resolveCategory(options, i.category, i.icon);
               return (
                 <MoneyRow
@@ -192,5 +200,6 @@ export function IncomeTab({
         )}
       </div>
     </div>
+    </>
   );
 }

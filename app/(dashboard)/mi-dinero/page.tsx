@@ -37,7 +37,7 @@ export default async function MiDineroPage() {
 
   // Serializamos explícitamente los Decimal de Prisma a string (no son JSON-serializables
   // tal cual al pasarlos de un server component a un client component)
-  const serializedIncomes = incomes.map((i) => ({ ...i, amount: i.amount.toString() }));
+  const serializedIncomes = incomes.map((i) => ({ ...i, amount: i.amount.toString(), startDate: i.startDate.toISOString() }));
   const serializedExpenses = expenses.map((e) => ({ ...e, amount: e.amount.toString(), startDate: e.startDate.toISOString() }));
   const serializedAssets = assets.map((a) => ({ ...a, amount: a.amount.toString() }));
   const serializedLiabilities = liabilities.map((l) => ({

@@ -20,6 +20,7 @@ export const DEFAULT_CATEGORIES: Record<CategoryKind, CategoryOption[]> = {
     { key: "alquileres", label: "Alquileres", icon: "🏠" },
     { key: "trabajos_extra", label: "Trabajos extra", icon: "🛠️" },
     { key: "dividendos", label: "Dividendos", icon: "📈" },
+    { key: "prestaciones", label: "Pensiones y ayudas", icon: "🏛️" },
     { key: "otros", label: "Otros", icon: "💶" },
   ],
   EXPENSE: [

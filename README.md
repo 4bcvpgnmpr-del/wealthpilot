@@ -221,6 +221,15 @@ Cubre el motor financiero (`lib/finance-engine/core.test.ts`): flujo mensual, pr
 - Migración `0010_card_spending` (aditiva): `expenses.source/merchant/card/pending`, tablas `merchant_rules` y `api_tokens`.
 - Lógica pura en `lib/finance-engine/spending.ts` (lectura de notificaciones, comercios y resumen del mes) con tests.
 
+## Mejora — Ingresos y recibos desde el móvil
+
+- La misma macro del móvil ahora también apunta **ingresos** (abonos de transferencia, Bizum recibidos, ingresos en tarjeta, nómina, pensión) en *Mi dinero → Ingresos → «Ingresado este mes»*, con «Por clasificar» de un toque y aprendizaje por pagador.
+- Los **recibos domiciliados** (por ejemplo, PayPal) cuentan como gasto real. El recibo de la tarjeta de crédito (WiZink) se ignora, porque sus compras ya están apuntadas una a una.
+- Siguen sin apuntarse: transferencias o Bizum enviados, devoluciones, retiradas en cajero, el redondeo a la hucha, códigos y operaciones rechazadas.
+- Del concepto de un ingreso se eliminan números de documento, cuenta o tarjeta antes de guardarlo.
+- Nueva categoría de ingreso por defecto: «Pensiones y ayudas».
+- Migración `0011_bank_incomes` (aditiva): `incomes.source/merchant/card/pending` y `merchant_rules.kind`, para que las reglas de gastos y de ingresos no se mezclen.
+
 ## Qué falta
 
 Las 10 fases del plan de desarrollo original están completas. Quedan pendientes, para cuando se decida priorizarlas:

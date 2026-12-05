@@ -46,6 +46,7 @@ const IncomeSchema = z.object({
   icon: optionalIcon,
   amount: z.number().positive("El importe debe ser mayor que 0."),
   recurrence,
+  startDate: z.string().datetime().optional(), // fecha de un ingreso puntual
 });
 
 const ExpenseSchema = z.object({
@@ -272,14 +273,16 @@ export async function PATCH(req: Request, { params }: Params) {
   const data = Object.fromEntries(
     Object.entries(parsed.data as Record<string, unknown>).filter(([, v]) => v !== undefined),
   );
-  // Elegir la categoría de un gasto lo da por clasificado
-  if (cfg.model === "expense" && data.category !== undefined) data.pending = false;
+  // Elegir la categoría de un movimiento lo da por clasificado
+  const captured = cfg.model === "expense" || cfg.model === "income";
+  if (captured && data.category !== undefined) data.pending = false;
   const updated = await delegate(cfg.model).update({ where: { id }, data });
   await afterWealthChange(cfg, userId);
 
-  // Pago con tarjeta: recordar el comercio y clasificar sus otros pagos pendientes
-  if (cfg.model === "expense" && existing.source === "CARD" && typeof data.category === "string") {
-    const alsoClassified = await learnFromClassification(userId, existing, data.category);
+  // Movimiento del banco: recordar el comercio o pagador y clasificar sus otros pendientes
+  if (captured && existing.source && existing.source !== "MANUAL" && typeof data.category === "string") {
+    const kind = cfg.model === "income" ? "INCOME" : "EXPENSE";
+    const alsoClassified = await learnFromClassification(userId, kind, existing, data.category);
     return json({ ...updated, alsoClassified });
   }
   return json(updated);

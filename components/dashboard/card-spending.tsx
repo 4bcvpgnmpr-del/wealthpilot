@@ -15,7 +15,7 @@ export type SpendExpense = {
   category: string;
   icon: string | null;
   amount: string;
-  type: "FIXED" | "VARIABLE";
+  type?: "FIXED" | "VARIABLE";
   recurrence: "ONE_TIME" | "MONTHLY" | "ANNUAL";
   startDate: string;
   source: string;
@@ -36,19 +36,51 @@ const shiftMonth = (m: string, delta: number) => {
 const dayLabel = (iso: string) =>
   new Intl.DateTimeFormat("es-ES", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
 
+const TEXT = {
+  EXPENSE: {
+    title: "Gastado este mes",
+    subtitle: "Pagos con tarjeta, recibos y gastos puntuales, frente a lo que tienes previsto.",
+    api: "expenses",
+    ask: "¿en qué gasto va?",
+    notThis: "No es un gasto, eliminar",
+    noun: "el pago",
+    empty: "No hay gastos en",
+    plannedHint: "Añade abajo tus gastos mensuales previstos (por ejemplo, 300 € de alimentación) para ver cuánto te queda en cada categoría.",
+    connect: "y cada pago con tarjeta aparecerá aquí solo, ya clasificado.",
+    sign: "",
+    tone: "text-signal-red",
+  },
+  INCOME: {
+    title: "Ingresado este mes",
+    subtitle: "Transferencias, Bizum, nómina o pensión que han llegado, frente a lo que tienes previsto.",
+    api: "income",
+    ask: "¿qué ingreso es?",
+    notThis: "No es un ingreso, eliminar",
+    noun: "el ingreso",
+    empty: "No hay ingresos en",
+    plannedHint: "Añade abajo tus ingresos mensuales previstos (por ejemplo, tu nómina) para compararlos con lo que llega.",
+    connect: "y cada transferencia, Bizum o nómina aparecerá aquí sola.",
+    sign: "+",
+    tone: "text-wealth-500",
+  },
+} as const;
+
 /**
- * "Este mes": lo gastado de verdad (pagos con tarjeta y gastos puntuales) frente a
- * lo previsto, y los pagos que aún no tienen categoría, clasificables de un toque.
+ * "Este mes": lo gastado (o ingresado) de verdad frente a lo previsto, y los
+ * movimientos del banco que aún no tienen categoría, clasificables de un toque.
  */
 export function CardSpending({
+  kind = "EXPENSE",
   expenses,
   onChange,
   categories,
 }: {
+  kind?: "EXPENSE" | "INCOME";
   expenses: SpendExpense[];
   onChange: (next: SpendExpense[]) => void;
   categories: UserCategory[];
 }) {
+  const T = TEXT[kind];
   const router = useRouter();
   const [month, setMonth] = useState(() => monthKey(new Date()));
   const [busy, setBusy] = useState<string | null>(null);
@@ -56,7 +88,7 @@ export function CardSpending({
   const [showAll, setShowAll] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
 
-  const options = mergeCategories("EXPENSE", categories);
+  const options = mergeCategories(kind, categories);
   const summary = useMemo(() => monthlySpending(expenses, month), [expenses, month]);
   const thisMonth = monthKey(new Date());
 
@@ -66,12 +98,12 @@ export function CardSpending({
   const movements = expenses
     .filter((e) => e.recurrence === "ONE_TIME" && !e.pending && monthKey(e.startDate) === month)
     .sort((a, b) => b.startDate.localeCompare(a.startDate));
-  const hasCard = expenses.some((e) => e.source === "CARD");
+  const hasCard = expenses.some((e) => e.source !== "MANUAL");
 
   async function classify(x: SpendExpense, category: string) {
     setBusy(x.id);
     setError(null);
-    const res = await fetch(`/api/expenses/${x.id}`, {
+    const res = await fetch(`/api/${T.api}/${x.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ category }),
@@ -87,9 +119,9 @@ export function CardSpending({
   }
 
   async function remove(x: SpendExpense) {
-    if (!window.confirm(`¿Eliminar el pago "${x.label}" de ${formatEUR(Number(x.amount))}?`)) return;
-    const res = await fetch(`/api/expenses/${x.id}`, { method: "DELETE" }).catch(() => null);
-    if (!res?.ok) return setError("No se pudo eliminar el pago.");
+    if (!window.confirm(`¿Eliminar ${T.noun} "${x.label}" de ${formatEUR(Number(x.amount))}?`)) return;
+    const res = await fetch(`/api/${T.api}/${x.id}`, { method: "DELETE" }).catch(() => null);
+    if (!res?.ok) return setError(`No se pudo eliminar ${T.noun}.`);
     onChange(expenses.filter((e) => e.id !== x.id));
   }
 
@@ -97,12 +129,12 @@ export function CardSpending({
   const visible = showAll ? movements : movements.slice(0, 6);
 
   return (
-    <section className="card p-5 mb-5" aria-labelledby="spend-title">
+    <section className="card p-5 mb-5" aria-labelledby={`${kind}-title`}>
       <div className="flex items-start justify-between gap-3 mb-4">
         <div>
-          <p id="spend-title" className="text-sm font-medium">Gastado este mes</p>
+          <p id={`${kind}-title`} className="text-sm font-medium">{T.title}</p>
           <p className="text-xs text-ink-600 dark:text-mist-400 mt-0.5">
-            Pagos con tarjeta y gastos puntuales, frente a lo que tienes previsto.
+            {T.subtitle}
           </p>
         </div>
         <div className="flex items-center gap-1 shrink-0">
@@ -121,7 +153,7 @@ export function CardSpending({
         </div>
       </div>
 
-      <p className="figure text-3xl font-medium text-signal-red">{formatEUR(summary.spent)}</p>
+      <p className={clsx("figure text-3xl font-medium", T.tone)}>{T.sign}{formatEUR(summary.spent)}</p>
       {summary.pendingCount > 0 && (
         <p className="text-xs text-signal-amber mt-1">
           {formatEUR(summary.pendingAmount)} sin clasificar todavía
@@ -132,21 +164,21 @@ export function CardSpending({
 
       {/* ── Por clasificar ── */}
       {pending.length > 0 && (
-        <div id="por-clasificar" className="mt-5 scroll-mt-4">
+        <div id={kind === "EXPENSE" ? "por-clasificar" : "ingresos-por-clasificar"} className="mt-5 scroll-mt-4">
           <p className="eyebrow text-signal-amber mb-2">Por clasificar · {pending.length}</p>
           <div className="space-y-3">
             {pending.map((x) => (
               <div key={x.id} className="rounded-lg border border-signal-amber/30 bg-signal-amber/5 p-3">
                 <div className="flex items-baseline justify-between gap-3">
                   <p className="text-sm font-medium truncate">{x.label}</p>
-                  <span className="mono-data text-sm text-signal-red shrink-0">{formatEUR(Number(x.amount))}</span>
+                  <span className={clsx("mono-data text-sm shrink-0", T.tone)}>{T.sign}{formatEUR(Number(x.amount))}</span>
                 </div>
                 <p className="text-xs text-ink-600 dark:text-mist-400 mt-0.5">
-                  {dayLabel(x.startDate)}{x.card ? ` · ${x.card}` : ""} · ¿en qué gasto va?
+                  {dayLabel(x.startDate)}{x.card ? ` · ${x.card}` : ""} · {T.ask}
                 </p>
                 <CategoryChips options={options} disabled={busy === x.id} onPick={(c) => classify(x, c)} />
                 <button onClick={() => remove(x)} className="text-[11px] text-ink-600 dark:text-mist-400 hover:text-signal-red mt-2">
-                  No es un gasto, eliminar
+                  {T.notThis}
                 </button>
               </div>
             ))}
@@ -162,7 +194,7 @@ export function CardSpending({
             {summary.categories.map((c) => {
               const cat = resolveCategory(options, c.category);
               const ratio = c.planned > 0 ? c.spent / c.planned : null;
-              const over = ratio != null && ratio > 1;
+              const over = kind === "EXPENSE" && ratio != null && ratio > 1;
               return (
                 <li key={c.category}>
                   <div className="flex items-baseline justify-between gap-3 text-sm">
@@ -178,7 +210,7 @@ export function CardSpending({
                   {ratio != null && (
                     <div className="h-1.5 mt-1.5 rounded-full bg-mist-100 dark:bg-ink-800 overflow-hidden" role="img" aria-label={`${Math.round(ratio * 100)} % de lo previsto`}>
                       <div
-                        className={clsx("h-full rounded-full", over ? "bg-signal-red" : ratio > 0.8 ? "bg-signal-amber" : "bg-wealth-500")}
+                        className={clsx("h-full rounded-full", over ? "bg-signal-red" : kind === "EXPENSE" && ratio > 0.8 ? "bg-signal-amber" : "bg-wealth-500")}
                         style={{ width: `${Math.min(100, ratio * 100)}%` }}
                       />
                     </div>
@@ -194,7 +226,7 @@ export function CardSpending({
           </ul>
           {plannedTotal === 0 && (
             <p className="text-[11px] text-ink-600 dark:text-mist-400 mt-3">
-              Añade abajo tus gastos mensuales previstos (por ejemplo, 300 € de alimentación) para ver cuánto te queda en cada categoría.
+              {T.plannedHint}
             </p>
           )}
         </div>
@@ -223,7 +255,7 @@ export function CardSpending({
                       {dayLabel(x.startDate)} · {cat.label}{x.card ? ` · ${x.card}` : ""}
                     </p>
                   </div>
-                  <span className="mono-data text-sm text-signal-red shrink-0">{formatEUR(Number(x.amount))}</span>
+                  <span className={clsx("mono-data text-sm shrink-0", T.tone)}>{T.sign}{formatEUR(Number(x.amount))}</span>
                   <button
                     onClick={() => remove(x)}
                     aria-label={`Eliminar ${x.label}`}
@@ -250,7 +282,7 @@ export function CardSpending({
 
       {summary.spent === 0 && pending.length === 0 && (
         <p className="text-sm text-ink-600 dark:text-mist-400 mt-4">
-          No hay gastos en {monthLabel(month)}.
+          {T.empty} {monthLabel(month)}.
         </p>
       )}
 
@@ -261,7 +293,7 @@ export function CardSpending({
         >
           <i className="ti ti-device-mobile text-base text-wealth-500" aria-hidden="true" />
           <span>
-            <strong className="font-medium">Conecta tu móvil</strong> y cada pago con tarjeta aparecerá aquí solo, ya clasificado.
+            <strong className="font-medium">Conecta tu móvil</strong> {T.connect}
           </span>
           <i className="ti ti-chevron-right ml-auto" aria-hidden="true" />
         </Link>

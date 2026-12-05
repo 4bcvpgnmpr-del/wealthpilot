@@ -64,14 +64,15 @@ export function PhoneConnect() {
         </div>
         <div>
           <p className="text-sm font-medium">Conectar tu móvil</p>
-          <p className="text-xs text-ink-600 dark:text-mist-400">Pagos con tarjeta apuntados solos en tus gastos (Android)</p>
+          <p className="text-xs text-ink-600 dark:text-mist-400">Pagos e ingresos del banco apuntados solos (Android)</p>
         </div>
       </div>
 
       <p className="text-sm text-ink-600 dark:text-mist-400 leading-relaxed">
         Cuando pagas, tu banco te manda una notificación. La app gratuita <strong className="font-medium text-ink-900 dark:text-mist-100">MacroDroid</strong> la
-        lee y la envía aquí: el pago se apunta en <em>Gastos</em> y, si el comercio es nuevo, eliges la categoría de un toque. La
-        próxima vez que pagues allí, se clasifica solo. No das ninguna contraseña del banco.
+        lee y la envía aquí: pagos y recibos se apuntan en <em>Gastos</em>; transferencias, Bizum, nómina o pensión, en{" "}
+        <em>Ingresos</em>. Si el comercio o quien te paga es nuevo, eliges la categoría de un toque y la próxima vez se
+        clasifica solo. No das ninguna contraseña del banco.
       </p>
 
       {error && <p className="text-xs text-signal-red mt-3">{error}</p>}
@@ -145,7 +146,7 @@ export function PhoneConnect() {
           <li>
             <strong className="font-medium text-ink-900 dark:text-mist-100">Acción:</strong> Notificación →{" "}
             <em>Mostrar notificación</em> con el texto <code className="mono-data">{"{lv=respuesta}"}</code>. Verás, por ejemplo,
-            «3,70 € en Bar Franc. Toca para elegir en qué gasto va». Para que al tocarla se abra la pantalla de clasificar,
+            «3,70 € en Bar Central. Toca para elegir en qué gasto va». Para que al tocarla se abra la pantalla de clasificar,
             elige como acción al pulsar abrir esta dirección:
             <div className="mt-2"><CopyField value={classifyUrl} /></div>
           </li>
