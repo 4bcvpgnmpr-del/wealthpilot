@@ -52,8 +52,8 @@ export function PhoneConnect() {
   }
 
   const url = `${origin}/api/capture?format=text`;
-  const header = `Bearer ${fresh ?? "TU_CLAVE"}`;
-  const body = "[app_name] [notification_title] [notification]";
+  // La clave va al principio del texto: así no hace falta configurar cabeceras
+  const body = `${fresh ?? "TU_CLAVE"} [app_name] [notification_title] [notification]`;
   const classifyUrl = `${origin}/mi-dinero?tab=gastos#por-clasificar`;
 
   return (
@@ -129,15 +129,17 @@ export function PhoneConnect() {
             <dl className="mt-2 space-y-2">
               <Row label="Método">POST</Row>
               <Row label="URL"><CopyField value={url} /></Row>
-              <Row label="Cabecera">
-                <span className="block text-[11px] mb-1">Nombre: <code className="mono-data">Authorization</code> · Valor:</span>
-                <CopyField value={header} />
-              </Row>
               <Row label="Cuerpo">
-                <span className="block text-[11px] mb-1">Tipo <code className="mono-data">text/plain</code>, con este texto:</span>
+                <span className="block text-[11px] mb-1">
+                  Pestaña «Cuerpo de contenido», tipo <code className="mono-data">text/plain</code>, con este texto (empieza por tu
+                  clave{fresh ? ", ya incluida" : ": cambia TU_CLAVE por la tuya"}):
+                </span>
                 <CopyField value={body} />
               </Row>
-              <Row label="Respuesta">Guárdala en una variable local llamada <code className="mono-data">respuesta</code>.</Row>
+              <Row label="Respuesta">
+                Crea en la macro una variable local de texto llamada <code className="mono-data">respuesta</code> y, en la pestaña
+                «Respuesta», guarda ahí el contenido. Marca también «Bloquear las siguientes acciones hasta completar».
+              </Row>
             </dl>
           </li>
           <li>
@@ -146,6 +148,9 @@ export function PhoneConnect() {
             «3,70 € en Bar Franc. Toca para elegir en qué gasto va». Para que al tocarla se abra la pantalla de clasificar,
             elige como acción al pulsar abrir esta dirección:
             <div className="mt-2"><CopyField value={classifyUrl} /></div>
+          </li>
+          <li>
+            En Ajustes de Android → Aplicaciones → MacroDroid, activa sus <em>Notificaciones</em> (si no, no verás nada).
           </li>
           <li>Guarda la macro y paga algo pequeño: en unos segundos aparecerá en <em>Mi dinero → Gastos</em>.</li>
         </ol>

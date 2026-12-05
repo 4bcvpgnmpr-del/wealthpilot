@@ -24,15 +24,26 @@ export function newToken() {
   return { token, tokenHash: hashToken(token), prefix: token.slice(0, 7) };
 }
 
-/** Usuario dueño de la clave de la cabecera "Authorization: Bearer wp_…", o null. */
-export async function userFromBearer(req: Request): Promise<string | null> {
-  const header = req.headers.get("authorization") ?? "";
-  const token = header.match(/^Bearer\s+(wp_[A-Za-z0-9_-]{20,})\s*$/)?.[1];
-  if (!token) return null;
+const TOKEN_RE = /wp_[A-Za-z0-9_-]{32}/;
+
+/**
+ * Busca la clave personal y devuelve su usuario y el cuerpo sin la clave.
+ * La clave puede ir en la cabecera "Authorization: Bearer wp_…" o, más fácil de
+ * configurar en el móvil, al principio del propio texto que se envía.
+ */
+export async function authenticateCapture(
+  req: Request,
+  raw: string,
+): Promise<{ userId: string | null; body: string }> {
+  const header = (req.headers.get("authorization") ?? "").match(TOKEN_RE)?.[0];
+  const inBody = header ? undefined : raw.match(TOKEN_RE)?.[0];
+  const token = header ?? inBody;
+  const body = inBody ? raw.replace(inBody, " ").trim() : raw;
+  if (!token) return { userId: null, body };
   const row = await prisma.apiToken.findUnique({ where: { tokenHash: hashToken(token) } });
-  if (!row) return null;
+  if (!row) return { userId: null, body };
   await prisma.apiToken.update({ where: { id: row.id }, data: { lastUsedAt: new Date() } });
-  return row.userId;
+  return { userId: row.userId, body };
 }
 
 export type CaptureInput = {

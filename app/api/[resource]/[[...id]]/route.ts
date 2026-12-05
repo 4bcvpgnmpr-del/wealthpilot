@@ -10,7 +10,7 @@ import {
   learnFromClassification,
   newToken,
   readCaptureBody,
-  userFromBearer,
+  authenticateCapture,
 } from "@/lib/spending/capture";
 
 // Ruta unificada de Mi Dinero: /api/income, /api/expenses, /api/assets,
@@ -318,18 +318,18 @@ export async function DELETE(_req: Request, { params }: Params) {
 // CAPTURA DESDE EL MÓVIL
 // ────────────────────────────────
 
-// POST /api/capture con "Authorization: Bearer wp_…". Acepta JSON
+// POST /api/capture con la clave en "Authorization: Bearer wp_…" o al principio
+// del texto enviado ("wp_… BBVA Pago aceptado…"). Acepta JSON
 // ({ text, amount, merchant, card }), formulario o el texto de la notificación tal
 // cual. Responde 200 también cuando la notificación no es un pago (status
 // "ignored"), para que el móvil no lo trate como un fallo. Con ?format=text
 // devuelve solo la frase para mostrarla en una notificación.
 async function capture(req: Request) {
-  const userId = await userFromBearer(req);
-  if (!userId) return err("Clave no válida. Genera una nueva en Plataformas → Conectar tu móvil.", 401);
-
   const raw = await req.text().catch(() => "");
   if (raw.length > 4000) return err("Notificación demasiado larga.", 413);
-  const result = await capturePayment(userId, readCaptureBody(raw, req.headers.get("content-type")));
+  const { userId, body } = await authenticateCapture(req, raw);
+  if (!userId) return err("Clave no válida. Genera una nueva en Plataformas → Conectar tu móvil.", 401);
+  const result = await capturePayment(userId, readCaptureBody(body, req.headers.get("content-type")));
 
   if (new URL(req.url).searchParams.get("format") === "text") {
     return new NextResponse(result.message, { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8" } });
