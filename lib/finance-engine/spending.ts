@@ -21,16 +21,17 @@ export type ParsedPayment =
 /**
  * Movimiento que no es gasto ni ingreso pero sí cambia el saldo de la cuenta:
  * "out" (sale dinero: transferencia, Bizum enviado, recibo de la tarjeta de
- * crédito), "in" (entra: devolución) o "withdrawal" (pasa del banco al efectivo).
+ * crédito), "in" (entra: devolución), "withdrawal" (pasa del banco al efectivo)
+ * o "roundup" (el redondeo de las compras pasa a tu hucha).
  */
-export type BalanceFlow = { direction: "out" | "in" | "withdrawal"; amount: number };
+export type BalanceFlow = { direction: "out" | "in" | "withdrawal" | "roundup"; amount: number };
 
 // Notificaciones que no se apuntan como gasto ni ingreso (algunas sí mueven el saldo)
 const IGNORE: [RegExp, string, BalanceFlow["direction"] | null][] = [
   [/c[oó]digo|\bclave\b|\botp\b|verifica|contrase/i, "Es un código de verificación, no un movimiento.", null],
   [/rechazad|denegad|no se ha podido|no autorizad|cancelad|anulad/i, "La operación no se completó.", null],
   [/cajero|retirada|reintegro/i, "Es una retirada de efectivo.", "withdrawal"],
-  [/redondeo/i, "Es el redondeo a tu hucha: no es un gasto.", "out"],
+  [/redondeo/i, "Es el redondeo a tu hucha: no es un gasto.", "roundup"],
   [/devoluci|reembols/i, "Es una devolución de una compra: no la cuento como ingreso.", "in"],
   // El recibo de la tarjeta de crédito: sus compras ya se apuntaron una a una
   [/(recibo|adeudo|cargo).{0,80}(wizink|tarjeta de cr[eé]dito)|(wizink|tarjeta de cr[eé]dito).{0,80}(recibo|adeudo)/i,
@@ -316,4 +317,14 @@ export function monthlySpending(items: SpendItem[], month: string): MonthSummary
       .map((r) => ({ ...r, spent: round(r.spent), planned: round(r.planned) }))
       .sort((a, b) => b.spent - a.spent),
   };
+}
+
+/**
+ * Redondeo al euro de un pago con tarjeta: lo que falta hasta el euro siguiente
+ * (6,24 € → 0,76 €). Un importe exacto (5,00 €) no redondea.
+ */
+export function roundupOf(amount: number): number {
+  const cents = Math.round(amount * 100);
+  const rest = cents % 100;
+  return rest === 0 ? 0 : (100 - rest) / 100;
 }

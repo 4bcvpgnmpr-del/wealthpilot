@@ -249,6 +249,13 @@ Cubre el motor financiero (`lib/finance-engine/core.test.ts`): flujo mensual, pr
 - Escribir el saldo a mano lo fija (`assets.balanceDate`): los avisos de antes ya no se aplican. Borrar un movimiento capturado lo devuelve al saldo.
 - Migración `0013_live_balance` (aditiva).
 
+## Mejora — Hucha del redondeo
+
+- BBVA no avisa del traspaso del redondeo (el aviso «Redondeo en compras» es publicitario y no trae importe), así que la app lo calcula ella misma.
+- Con una «Hucha redondeo» creada (`assets.bank = "REDONDEO"`), cada pago con la tarjeta de la cuenta vinculada aparta el redondeo al euro: 6,24 € → 0,76 €, que se restan de la cuenta y se suman a la hucha.
+- La WiZink y los recibos no redondean. Borrar el pago deshace también su redondeo.
+- La hucha se muestra como «Ahorro aparte» y no cuenta en el dinero disponible, salvo que se le cambie el tipo a cuenta bancaria.
+
 ## Qué falta
 
 Las 10 fases del plan de desarrollo original están completas. Quedan pendientes, para cuando se decida priorizarlas:

@@ -16,6 +16,7 @@ export type LiquidAsset = {
 };
 
 const LIQUID = new Set(["BANK_ACCOUNT", "CASH"]);
+const ROUNDUP = "REDONDEO"; // cuenta que recibe el redondeo de las compras (ver lib/spending/capture.ts)
 const num = (s: string) => Number(s.replace(/\s/g, "").replace(/\.(?=\d{3}(\D|$))/g, "").replace(",", "."));
 
 function ago(iso: string | null) {
@@ -39,6 +40,7 @@ export function AvailableMoney({ assets }: { assets: LiquidAsset[] }) {
   const [error, setError] = useState<string | null>(null);
 
   const liquid = assets.filter((a) => LIQUID.has(a.type));
+  const hucha = assets.find((a) => a.bank === ROUNDUP) ?? null;
   const bank = liquid.filter((a) => a.type === "BANK_ACCOUNT");
   const cash = liquid.filter((a) => a.type === "CASH");
   const other = assets.filter((a) => !LIQUID.has(a.type)).reduce((s, a) => s + Number(a.amount), 0);
@@ -60,10 +62,12 @@ export function AvailableMoney({ assets }: { assets: LiquidAsset[] }) {
     if (await save(a.id, { amount })) setEditing(null);
   }
 
-  async function create(kind: "BANK_ACCOUNT" | "CASH") {
+  async function create(kind: "BANK_ACCOUNT" | "CASH" | "ROUNDUP") {
     const created = await save(null, kind === "CASH"
       ? { label: "Efectivo", type: "CASH", amount: 0 }
-      : { label: "BBVA", type: "BANK_ACCOUNT", amount: 0, bank: "BBVA" });
+      : kind === "ROUNDUP"
+        ? { label: "Hucha redondeo", type: "OTHER", icon: "🐷", amount: 0, bank: ROUNDUP }
+        : { label: "BBVA", type: "BANK_ACCOUNT", amount: 0, bank: "BBVA" });
     if (created) {
       setEditing(created.id);
       setValue("");
@@ -79,7 +83,12 @@ export function AvailableMoney({ assets }: { assets: LiquidAsset[] }) {
         <div className="min-w-0 flex-1">
           <p className="text-sm font-medium truncate">{a.label}</p>
           <p className="text-[11px] text-ink-600 dark:text-mist-400 truncate">
-            {a.bank ? (
+            {a.bank === ROUNDUP ? (
+              <span className="text-wealth-500">
+                <i className="ti ti-pig-money mr-0.5" aria-hidden="true" />
+                Recibe el redondeo al euro de cada pago con la tarjeta
+              </span>
+            ) : a.bank ? (
               <span className="text-wealth-500">
                 <i className="ti ti-refresh mr-0.5" aria-hidden="true" />
                 Se actualiza sola con los avisos de {a.bank}
@@ -130,7 +139,7 @@ export function AvailableMoney({ assets }: { assets: LiquidAsset[] }) {
           </button>
         )}
       </div>
-      {a.type === "BANK_ACCOUNT" && editing !== a.id && (
+      {a.type === "BANK_ACCOUNT" && a.bank !== ROUNDUP && editing !== a.id && (
         <button
           onClick={() => save(a.id, { bank: a.bank ? null : "BBVA" })}
           disabled={busy}
@@ -158,7 +167,14 @@ export function AvailableMoney({ assets }: { assets: LiquidAsset[] }) {
 
       {liquid.length > 0 && <ul className="mt-3">{liquid.map(row)}</ul>}
 
-      {(bank.length === 0 || cash.length === 0) && (
+      {hucha && !LIQUID.has(hucha.type) && (
+        <>
+          <p className="eyebrow text-mist-400 mt-4">Ahorro aparte</p>
+          <ul className="mt-1">{row(hucha)}</ul>
+        </>
+      )}
+
+      {(bank.length === 0 || cash.length === 0 || !hucha) && (
         <div className="flex flex-wrap gap-2 mt-3">
           {bank.length === 0 && (
             <button onClick={() => create("BANK_ACCOUNT")} disabled={busy} className="inline-flex items-center gap-1.5 rounded-full border border-mist-200 dark:border-ink-700 px-3 py-1.5 text-xs hover:border-wealth-500">
@@ -168,6 +184,11 @@ export function AvailableMoney({ assets }: { assets: LiquidAsset[] }) {
           {cash.length === 0 && (
             <button onClick={() => create("CASH")} disabled={busy} className="inline-flex items-center gap-1.5 rounded-full border border-mist-200 dark:border-ink-700 px-3 py-1.5 text-xs hover:border-wealth-500">
               <span aria-hidden="true">💵</span> Añadir efectivo
+            </button>
+          )}
+          {!hucha && (
+            <button onClick={() => create("ROUNDUP")} disabled={busy} className="inline-flex items-center gap-1.5 rounded-full border border-mist-200 dark:border-ink-700 px-3 py-1.5 text-xs hover:border-wealth-500">
+              <span aria-hidden="true">🐷</span> Añadir hucha del redondeo
             </button>
           )}
         </div>

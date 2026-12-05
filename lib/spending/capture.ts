@@ -8,6 +8,7 @@ import {
   type MoneyKind,
   normalizeMerchant,
   parseAmount,
+  roundupOf,
   parsePaymentText,
   prettyMerchant,
 } from "@/lib/finance-engine/spending";
@@ -198,8 +199,17 @@ export async function capturePayment(userId: string, input: CaptureInput): Promi
     : match
       ? `${eur(amount)} en ${label} → ${categoryLabel(kind, match.category)}`
       : `${eur(amount)} en ${label}. Toca para elegir en qué gasto va.`;
-  const balance = await adjustBalance(userId, record.card, income ? amount : -amount, when);
-  return { status: "saved", kind, pending: !match, record, message: message + balanceNote(balance) };
+  // Pago con la tarjeta de la cuenta: el redondeo al euro también sale y va a la hucha
+  const roundup = source === "CARD" ? await roundupFor(userId, record.card, amount) : 0;
+  const balance = await adjustBalance(userId, record.card, income ? amount : -(amount + roundup), when);
+  if (roundup && balance) await moveToHucha(userId, roundup);
+  return {
+    status: "saved",
+    kind,
+    pending: !match,
+    record,
+    message: message + (roundup ? ` · Redondeo ${eur(roundup)} a la hucha` : "") + balanceNote(balance),
+  };
 }
 
 // ─────────────── saldo de la cuenta que se actualiza sola ───────────────
@@ -212,16 +222,19 @@ export async function capturePayment(userId: string, input: CaptureInput): Promi
 async function bankOf(userId: string, input: CaptureInput): Promise<string | null> {
   const named = cardName(input);
   if (named) return named;
-  const linked = await prisma.asset.findMany({ where: { userId, bank: { not: null } }, select: { bank: true } });
+  const linked = await prisma.asset.findMany({ where: { userId, bank: { not: null }, NOT: { bank: ROUNDUP } }, select: { bank: true } });
   return linked.length === 1 ? linked[0].bank : null;
 }
+
+/** Marca de la cuenta que recibe el redondeo de las compras (hucha). */
+export const ROUNDUP = "REDONDEO";
 
 const sameBank = (a: string | null, b: string | null) => !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
 
 /** Cuenta del usuario vinculada a esa app del banco (BBVA…), si la hay. */
 async function linkedAccount(userId: string, bank: string | null) {
   if (!bank) return null;
-  const accounts = await prisma.asset.findMany({ where: { userId, bank: { not: null } } });
+  const accounts = await prisma.asset.findMany({ where: { userId, bank: { not: null }, NOT: { bank: ROUNDUP } } });
   return accounts.find((a) => sameBank(a.bank, bank)) ?? null;
 }
 
@@ -243,12 +256,38 @@ export async function adjustBalance(userId: string, bank: string | null, delta: 
 async function applyFlow(userId: string, bank: string | null, flow: BalanceFlow, when: Date) {
   if (flow.direction === "in") return adjustBalance(userId, bank, flow.amount, when);
   const updated = await adjustBalance(userId, bank, -flow.amount, when);
+  if (flow.direction === "roundup") await moveToHucha(userId, flow.amount);
   if (flow.direction === "withdrawal" && updated) {
     // Lo que sacas del cajero pasa a tu efectivo
     const cash = await prisma.asset.findFirst({ where: { userId, type: "CASH" }, orderBy: { createdAt: "asc" } });
     if (cash) await prisma.asset.update({ where: { id: cash.id }, data: { amount: { increment: flow.amount } } });
   }
   return updated;
+}
+
+/** La hucha del redondeo (la cuenta marcada como destino), si existe. */
+const findHucha = (userId: string) =>
+  prisma.asset.findFirst({ where: { userId, bank: ROUNDUP }, orderBy: { createdAt: "asc" } });
+
+async function moveToHucha(userId: string, amount: number) {
+  const hucha = await findHucha(userId);
+  if (hucha && amount) await prisma.asset.update({ where: { id: hucha.id }, data: { amount: { increment: amount } } });
+}
+
+/**
+ * Redondeo al euro de un pago con la tarjeta de la cuenta vinculada. Solo si
+ * tienes hucha del redondeo y el pago es de esa cuenta (no de la WiZink).
+ */
+export async function roundupFor(userId: string, card: string | null, amount: number) {
+  if (!(await linkedAccount(userId, card)) || !(await findHucha(userId))) return 0;
+  return roundupOf(amount);
+}
+
+/** Al borrar un pago con tarjeta, su redondeo vuelve de la hucha a la cuenta. */
+export async function undoRoundup(userId: string, card: string | null, amount: number, when: Date) {
+  const roundup = await roundupFor(userId, card, amount);
+  if (!roundup) return;
+  if (await adjustBalance(userId, card, roundup, when)) await moveToHucha(userId, -roundup);
 }
 
 const balanceNote = (a: { label: string; amount: unknown } | null) => (a ? ` · Saldo ${a.label}: ${eur(Number(a.amount))}` : "");

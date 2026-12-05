@@ -13,6 +13,7 @@ import {
   readCaptureBody,
   adjustBalance,
   authenticateCapture,
+  undoRoundup,
 } from "@/lib/spending/capture";
 
 // Ruta unificada de Mi Dinero: /api/income, /api/expenses, /api/assets,
@@ -354,6 +355,7 @@ export async function DELETE(_req: Request, { params }: Params) {
   if ((cfg.model === "expense" || cfg.model === "income") && existing.source !== "MANUAL" && existing.card) {
     const amount = Number(existing.amount);
     await adjustBalance(userId, existing.card, cfg.model === "expense" ? amount : -amount, existing.startDate);
+    if (cfg.model === "expense" && existing.source === "CARD") await undoRoundup(userId, existing.card, amount, existing.startDate);
   }
   await afterWealthChange(cfg, userId);
   return json({ deleted: true });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  roundupOf,
   categorize,
   categorizeIncome,
   findRule,
@@ -194,4 +195,15 @@ describe("monthlySpending", () => {
     expect(s.spent).toBe(50);
     expect(s.categories).toHaveLength(1);
   });
+});
+
+describe("roundupOf (redondeo al euro)", () => {
+  it.each([
+    [6.24, 0.76],
+    [5.51, 0.49],
+    [1.62, 0.38],
+    [67.96, 0.04],
+    [5, 0],
+    [0.01, 0.99],
+  ])("%s → %s", (amount, expected) => expect(roundupOf(amount)).toBe(expected));
 });
