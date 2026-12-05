@@ -33,6 +33,7 @@ export type Investment = {
   purchasePrice: string;
   currentPrice: string;
   purchaseDate: string;
+  createdAt: string | null; // alta en la app: las compras anteriores ya están en sus participaciones
   components: Component[];
 };
 
@@ -69,6 +70,7 @@ export function normalizeInvestment(inv: any): Investment {
     purchasePrice: String(inv.purchasePrice),
     currentPrice: String(inv.currentPrice),
     purchaseDate: iso(inv.purchaseDate)!,
+    createdAt: iso(inv.createdAt),
     components: (inv.components ?? []).map(
       (c: any): Component => ({
         id: c.id,

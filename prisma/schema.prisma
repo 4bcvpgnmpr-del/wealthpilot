@@ -372,8 +372,10 @@ model Transaction {
   date             DateTime
   automatic        Boolean         @default(false) // creada por una aportación periódica
   breakdown        Json? // carteras de fondos: participaciones compradas de cada fondo, para poder deshacerla
+  externalId       String? // id de la operación en el broker (p. ej. transaction_id de Trade Republic): evita importarla dos veces
   createdAt        DateTime        @default(now())
 
+  @@unique([investmentId, externalId])
   @@index([investmentId])
   @@map("transactions")
 }

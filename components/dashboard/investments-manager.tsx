@@ -9,6 +9,7 @@ import { apiError, normalizeInvestment, type Investment } from "@/lib/investment
 import { PortfolioSummaryCards } from "./portfolio-summary-cards";
 import { InvestmentForm, emptyForm, formFromInvestment, formToBody } from "./investment-form";
 import { InvestmentRow } from "./investment-row";
+import { TradeRepublicImport } from "./tr-import";
 
 const CATEGORY_COLORS: Record<string, string> = {
   ETF: "bg-wealth-500",
@@ -36,6 +37,7 @@ export function InvestmentsManager({
   const [submitting, setSubmitting] = useState(false);
   const [showForm, setShowForm] = useState(initialInvestments.length === 0);
   const [refreshing, setRefreshing] = useState(false);
+  const [showImport, setShowImport] = useState(false);
   const [refreshMsg, setRefreshMsg] = useState<{ tone: "ok" | "warn"; text: string } | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const router = useRouter();
@@ -178,7 +180,13 @@ export function InvestmentsManager({
         <p className="text-sm text-ink-600 dark:text-mist-400">
           {investments.length} {investments.length === 1 ? "posición" : "posiciones"}
         </p>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          {investments.some((i) => i.valuation === "UNITS") && (
+            <button onClick={() => setShowImport((v) => !v)} className="btn-secondary" aria-expanded={showImport}>
+              <i className="ti ti-file-import text-base" aria-hidden="true" />
+              Importar de Trade Republic
+            </button>
+          )}
           {((priceProviderEnabled && hasTracked) || hasRecurring) && (
             <button onClick={refreshPrices} disabled={refreshing} className="btn-secondary">
               <i className={`ti ti-refresh text-base ${refreshing ? "animate-spin" : ""}`} aria-hidden="true" />
@@ -208,6 +216,10 @@ export function InvestmentsManager({
           Los precios automáticos están desactivados hasta que se añada la clave de precios (EODHD_API_KEY) en Vercel.
           Las aportaciones periódicas sí funcionan.
         </p>
+      )}
+
+      {showImport && (
+        <TradeRepublicImport investments={investments} onImported={replace} onClose={() => setShowImport(false)} />
       )}
 
       {showForm && (

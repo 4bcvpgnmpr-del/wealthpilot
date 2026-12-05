@@ -192,6 +192,16 @@ Cubre el motor financiero (`lib/finance-engine/core.test.ts`): flujo mensual, pr
 - Motor puro `lib/finance-engine/basket.ts` (9 tests). 14 pruebas de punta a punta contra Postgres 16 real (crear, añadir fondos con precio, reparto y deshacer, ajuste con extracto, periódica, cron, aislamiento). Migración `0007_fund_baskets`. Siguen siendo 9 funciones
 - Los datos concretos de una cartera (fondos, participaciones) **no van en el código** (el repositorio es público): se cargan desde la app o con SQL directo en la base de datos
 
+## Mejora — Importar compras de Trade Republic (CSV oficial)
+
+- Botón *Importar de Trade Republic* en Inversiones: se sube el CSV de "Exportar transacciones" de la app de Trade Republic. **Se lee en el navegador** (`lib/importers/trade-republic.ts`): el archivo, con nombre, IBAN y pagos con tarjeta, nunca llega al servidor; solo las compras que se confirman
+- Reconoce cada ETF por ISIN (o por parecido de nombre la primera vez, y guarda el ISIN para las siguientes). Compras con participaciones, precio y comisión exactos; ignora recargas, pagos e intereses; las ventas se muestran pero aún no se importan
+- **Sin duplicados**: cada operación guarda el `transaction_id` de Trade Republic (`transactions.externalId`, índice único por inversión). Se puede subir el mismo archivo las veces que haga falta
+- **Sustituye las estimaciones**: si la app registró una aportación periódica automática esa semana (±3 días, mismo importe), la compra real la reemplaza con las participaciones exactas
+- Las compras anteriores al alta de la inversión vienen desmarcadas (ya están en las participaciones introducidas)
+- Lógica pura en `lib/finance-engine/import.ts` (6 tests) y lector (6 tests, también contra un CSV real); 5 pruebas de punta a punta contra Postgres real. Migración `0008_import_external_ids`. Sin endpoints nuevos: siguen siendo 9 funciones
+- Por qué no una conexión directa: Trade Republic no tiene API pública para la cartera (PSD2 solo cubre la cuenta de efectivo y exige licencia), y las APIs no oficiales obligarían a guardar el PIN del usuario
+
 ## Qué falta
 
 Las 10 fases del plan de desarrollo original están completas. Quedan pendientes, para cuando se decida priorizarlas:

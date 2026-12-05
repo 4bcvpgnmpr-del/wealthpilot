@@ -12,6 +12,7 @@ import {
   runDailyTracking,
 } from "@/lib/prices/tracking";
 import { applyBreakdown, basketValue, type Breakdown } from "@/lib/finance-engine/basket";
+import { planImport } from "@/lib/finance-engine/import";
 import {
   applyContribution,
   resolveContribution,
@@ -32,6 +33,7 @@ import {
 //   POST   /api/investments/{id}/components         añadir fondo a una cartera
 //   PATCH  /api/investments/{id}/components/{c}     editar fondo (nombre, símbolo, participaciones)
 //   DELETE /api/investments/{id}/components/{c}     quitar fondo
+//   POST   /api/investments/{id}/import             importar compras del broker (CSV de Trade Republic)
 //   GET    /api/investments/search?q=…              buscar símbolo (nombre, ticker o ISIN)
 //   POST   /api/investments/refresh                 actualizar precios + aportaciones periódicas
 //   GET    /api/investments/cron                    tarea diaria de Vercel (protegida con CRON_SECRET)
@@ -83,6 +85,27 @@ const ComponentSchema = z.object({
   units: z.number().nonnegative("Las participaciones no pueden ser negativas."),
   // Precio de partida opcional (p. ej. el valor liquidativo del extracto), por si aún no hay precio automático
   price: z.number().positive().nullable().optional(),
+});
+
+const ImportSchema = z.object({
+  isin: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^[A-Z]{2}[A-Z0-9]{9}\d$/, "ISIN no válido.")
+    .optional(),
+  trades: z
+    .array(
+      z.object({
+        externalId: z.string().trim().min(1).max(100),
+        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        amount: z.number().positive(),
+        units: z.number().positive(),
+        price: z.number().positive(),
+      }),
+    )
+    .min(1, "No hay compras que importar.")
+    .max(1000),
 });
 
 const ContributionSchema = z.object({
@@ -277,6 +300,70 @@ export async function POST(req: Request, { params }: Params) {
     ]);
     await recordWealthSnapshot(userId);
     return json({ contribution: created, investment: await full(inv.id) }, { status: 201 });
+  }
+
+  // Importar compras del broker (el CSV se lee en el navegador; aquí solo llegan las compras)
+  if (first && sub === "import") {
+    const inv = await findOwned(userId, first);
+    if (!inv) return err("Inversión no encontrada.", 404);
+    const parsed = ImportSchema.safeParse(await readBody(req));
+    if (!parsed.success) return err(parsed.error.flatten(), 400);
+
+    const [imported, autos] = await Promise.all([
+      prisma.transaction.findMany({ where: { investmentId: inv.id, externalId: { not: null } }, select: { externalId: true } }),
+      prisma.transaction.findMany({ where: { investmentId: inv.id, automatic: true } }),
+    ]);
+    let plan;
+    try {
+      plan = planImport(
+        holdingOf(inv),
+        parsed.data.trades,
+        autos.map((a) => ({
+          id: a.id,
+          date: a.date.toISOString().slice(0, 10),
+          amount: Number(a.amount),
+          units: a.quantity != null ? Number(a.quantity) : null,
+          price: a.price != null ? Number(a.price) : null,
+        })),
+        new Set(imported.map((i) => i.externalId!)),
+      );
+    } catch (e) {
+      return err(e instanceof Error ? e.message : "No se pudo importar.", 400);
+    }
+
+    if (plan.create.length > 0) {
+      await prisma.$transaction([
+        prisma.transaction.deleteMany({ where: { id: { in: plan.replaceAutoIds }, investmentId: inv.id } }),
+        ...plan.create.map((t) =>
+          prisma.transaction.create({
+            data: {
+              investmentId: inv.id,
+              type: "BUY",
+              amount: t.amount,
+              quantity: t.units,
+              price: t.price,
+              date: new Date(`${t.date}T12:00:00Z`),
+              externalId: t.externalId,
+            },
+          }),
+        ),
+        prisma.investment.update({
+          where: { id: inv.id },
+          data: {
+            quantity: plan.final.quantity,
+            purchasePrice: plan.final.purchasePrice,
+            ...(parsed.data.isin && !inv.isin ? { isin: parsed.data.isin } : {}),
+          },
+        }),
+      ]);
+      await recordWealthSnapshot(userId);
+    }
+    return json({
+      imported: plan.create.length,
+      duplicates: plan.duplicates,
+      replacedAutomatic: plan.replaceAutoIds.length,
+      investment: await full(inv.id),
+    });
   }
 
   // Añadir un fondo a una cartera
